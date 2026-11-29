@@ -7,6 +7,7 @@ import {
   TrendingUp, AlertCircle, Lightbulb, Dumbbell,
 } from "lucide-react";
 import { VIDEO_UNUSABLE_COPY, VIDEO_UNUSABLE_STATUS } from "@/lib/swing-video-source";
+import { sendAppRequest } from "@/lib/protected-web-requests";
 import {
   ASSESSMENT_LABEL,
   EVIDENCE_LIMITS_LABEL,
@@ -96,8 +97,8 @@ const PROBLEM_HEADING: Readonly<Record<RequestProblem, string>> = {
 
 // A4 (C1). This report's analysis call is sent only as the account the dashboard layout rendered the page for: with that
 // account's token, confirmed immediately before the request (lib/drill-hub-session.ts confirmOwnerSession; never a
-// session the browser adopted first, never anonymous) as a Bearer, and with no cookie (`credentials: "omit"`): the route
-// verifies the Bearer itself (utils/supabase/server.ts resolveRouteAuth). When that account cannot be confirmed now,
+// session the browser adopted first, never anonymous) as a Bearer. On a protected build the shared sender also permits
+// same-origin cookies for deployment sign-in. The route verifies the Bearer. When that account cannot be confirmed now,
 // nothing is sent and the golfer gets fixed copy. An answer that arrives after the report was left, or after this
 // browser's sign-in changed, changes nothing here (it belongs to the earlier sign-in).
 const OWNER_REFUSAL_COPY: Readonly<Record<OwnerRefusal, string>> = {
@@ -500,10 +501,7 @@ function ProcessingState({
           setError(OWNER_REFUSAL_COPY[confirmed.status]);
           return;
         }
-        await fetch("/api/analyze-swing", {
-          method: "POST",
-          // the Bearer alone identifies the request; no cookie (possibly another sign-in's) goes with it
-          credentials: "omit",
+        await sendAppRequest("analyze", {
           // P2: this page understands a 202 acceptance (not a security control; the server decides)
           headers: { "Content-Type": "application/json", ...ownerBearer(confirmed.session), [ADMISSION_DECLARATION_HEADER]: ADMISSION_DECLARATION_VALUE },
           // P2: a Retry names the failed attempt the golfer saw, so a late or duplicate Retry cannot start another one

@@ -571,6 +571,46 @@ describe("10-P2: the saved report shows the durable attempt by the shared preced
   });
   const job = (analysisId: string, execution: string, att: ReturnType<typeof attempt> | null) => ({ analysisId, execution, attempt: att });
 
+  describe("saved reports in a protected build", () => {
+    const origin = "https://swingpro.example";
+    beforeEach(() => {
+      vi.stubEnv("NEXT_PUBLIC_SWINGPROAI_PROTECTED_WEB_REQUESTS", "1");
+      vi.stubGlobal("window", Object.assign(new EventTarget(), { location: { origin } }));
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      ["pending", "Analyze swing"],
+      ["failed", "Retry analysis"],
+    ])("%s report sends one protected request only after the golfer presses %s", async (status, label) => {
+      const a = base(status);
+      const failed = status === "failed" ? attempt("failed", { failureKind: "not_finished" }) : null;
+      const props = { job: job(a.id, failed ? "failed" : "idle", failed) };
+      const first = await open(a, props);
+      first.unmount();
+      const page = await open(a, props);
+      expect(wire).toEqual([]);
+
+      press(page, label);
+      await settle(page);
+      expect(wire).toHaveLength(1);
+      expect(wire[0]).toMatchObject({
+        url: origin + "/api/web/analyze-swing", method: "POST",
+        credentials: "same-origin", authorization: `Bearer ${session.access_token}`,
+      });
+      expect(headers[0]).toEqual({ admission: "1" });
+      expect(JSON.parse(wire[0].body!)).toEqual({
+        analysisId: a.id, ...(failed ? { retryOfAttemptId: failed.id } : {}),
+      });
+      expect(page.text()).toContain("Analysis is temporarily unavailable");
+      expect(await pressCheck(page)).toBe(1);
+      expect(wire).toHaveLength(1);
+      page.unmount();
+    });
+  });
+
   it("queued, analyzing, interrupted and paused attempts open with zero requests and offer only a status read", async () => {
     for (const [execution, analysisStatus, att, heading, pill] of [
       ["queued", "pending", attempt("queued"), "Queued", "Queued"],

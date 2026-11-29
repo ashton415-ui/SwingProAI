@@ -1897,7 +1897,7 @@ describe("A3 (F3): End Session hands a refreshed session to the SDK only for the
 describe("A4 (C1): a page's requests carry an explicit owner credential; A3's cookie-only sender and its lease section are retired", () => {
   // A3's cookie-session sender (an XHR held under a "dispatch" lease section until sent) existed only because
   // /api/analyze-swing read the session cookie alone. A4 gives that route Bearer ingress (resolveRouteAuth), so the
-  // Analyze page and the report send the owner's confirmed token with `credentials: "omit"` instead; the sender, its
+  // Analyze page and the report send the owner's confirmed token through the shared sender. The old cookie sender, its
   // preflight, its marked refusals and the lease's "dispatch" kind had no remaining caller and were removed. Its tests
   // (FakeXHR schedules) are retargeted here to the replacement contract on the same real multi-tab stack.
   it("the token an owner request carries is fixed at its confirmation: B published afterwards (another tab, before this tab is told) cannot change it; a confirmation made after B refuses as account_changed and hands out no token; no lease is held across the request", async () => {
@@ -1942,13 +1942,10 @@ describe("A4 (C1): a page's requests carry an explicit owner credential; A3's co
     for (const caller of ["app/(dashboard)/analyze/page.tsx", "app/(dashboard)/analyze/[id]/AnalysisReport.tsx"]) {
       const page = source(caller);
       expect(page, caller).not.toMatch(/cookieSessionRequests|cookieSessionPreflight|ownerRefusalReason/);
-      // P4 (retargeted): the Analyze page sends it through the sender (default branch: credentials "omit", asserted in
-      // lib/analyze-auth-session.test.ts); the saved report (AnalysisReport.tsx) is unchanged
-      const anchor = caller.endsWith("page.tsx") ? 'sendAppRequest("analyze", {' : 'fetch("/api/analyze-swing", {';
+      const anchor = 'sendAppRequest("analyze", {';
       const call = page.slice(page.indexOf(anchor), page.indexOf("body:", page.indexOf(anchor)));
       expect(page.indexOf(anchor), caller).toBeGreaterThan(-1);
-      if (caller.endsWith("page.tsx")) expect(call, caller).not.toContain("credentials:");
-      else expect(call, caller).toContain('credentials: "omit"');
+      expect(call, caller).not.toContain("credentials:");
       expect(call, caller).toMatch(/\.\.\.ownerBearer\((analysisSession|confirmed)\.session\)/);
     }
   });
