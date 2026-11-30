@@ -8,7 +8,8 @@ hosting, real inference, limits) needs its own explicit owner approval.
 ## What M1 adds (`supabase/migrations/20261127120000_analysis_jobs.sql`)
 
 - Roles: `analysis_jobs_owner` (NOLOGIN; owns the tables and functions; outside the ENT-1D guard's override allow-list)
-  and `analysis_worker` (NOLOGIN; may execute only the nine worker functions).
+  and `analysis_worker` (NOLOGIN; granted EXECUTE on the nine worker functions only. Like every role, it can also call
+  routines open to PUBLIC; see "What each worker-grant check covers" under "Trusted search path (P7)").
 - Tables: `analysis_jobs` (one row per accepted attempt, unique `(analysis_id, generation)`), `analysis_admission_control`
   (exactly one row), `analysis_spend_ledger` (one row per job; no foreign keys: it survives job and account deletion).
 - Functions: `admit_analysis_job` (service_role), `read_analysis_job_state(s)` (authenticated; owner from the request's
@@ -18,6 +19,9 @@ hosting, real inference, limits) needs its own explicit owner approval.
 - The postflight fails closed unless every M1 object, and every grant the owner role holds on existing tables, carries
   exactly the designed grantee/privilege set (checked with `aclexplode`), with the designed ownership, memberships,
   policies and function settings.
+- M1 is followed by `20261129120000_analysis_jobs_search_path.sql` (AG-WEB-READY-10-P7, forward-only; M1 itself is
+  unchanged), which gives every function that runs with the owner role's privileges a trusted search path. See "Trusted
+  search path (P7)" below.
 
 ## The control row (operator statements, as postgres)
 
@@ -64,6 +68,12 @@ Slice 1 has no long-running worker and no database driver. Tests and the local d
 with `SET ROLE` on the disposable stack. How a hosted worker reaches the role (a project-signed JWT with
 `grant analysis_worker to authenticator`, or a database login over a private connection) is an owner decision that
 needs security review.
+
+Apply P7 before provisioning a direct database identity for the worker. Where the platform allows it, also keep that identity from creating
+temporary objects. On Supabase, PUBLIC holds TEMP on the database (`=Tc/postgres`), so denying it to one role means
+revoking it from PUBLIC and re-granting it where it is needed. M1's postflight (AJ-POST-2) also requires that
+`analysis_worker` has no member other than postgres's implicit ADMIN membership, so a designated worker login needs its
+own reviewed migration and test change.
 
 ## Reconcile (operator)
 
@@ -145,7 +155,8 @@ decisions.
   stays `superseded_binding`.
 - A completion retried after its first call committed answers `completed` (same claim, job succeeded).
 - The postflight compares grant options too; it does not check grants held by PUBLIC on columns of `users` or
-  `swing_videos` beyond the owner role's own designed set (the definer functions use `search_path = ''` and fixed code).
+  `swing_videos` beyond the owner role's own designed set (the definer functions use fully qualified, fixed code; their
+  search path is `pg_catalog, pg_temp` since P7).
 - (P2) No test checked every combination of states for agreement between the admission answer and the status view.
   A1 adds the agreement matrix (sql suite) for the synchronous-claim states, the paused and startable full swing and
   putting; the states it covers agree case for case.
@@ -215,3 +226,108 @@ decisions.
   aborts the adapter without reporting, so the held ledger row waits for reconcile.
 - **Worker identity, Storage identity and the download-before-permission order** (the worker downloads the video before
   asking for dispatch permission) are decided with the hosted worker.
+
+## Trusted search path (P7)
+
+`supabase/migrations/20261129120000_analysis_jobs_search_path.sql` is forward-only. M1 stays byte-identical, and so
+does M1's install-time postflight.
+
+- **Trusted lookup order.** P7 sets `search_path = pg_catalog, pg_temp` so the database checks its catalog first.
+- **Which functions.**
+  - All 24 functions owned by `analysis_jobs_owner`: the 14 SECURITY DEFINER entry points, and the 10 helpers they
+    call, whose own `search_path = ''` would otherwise apply inside the definer's context.
+  - The two ENT-1D helpers that run inside that context: `ent1d_swing_analysis_execution_guard()`, the BEFORE INSERT
+    OR UPDATE trigger on `swing_analysis`, and `ent1d_is_canonical_swing_video_key(text, uuid)`.
+  - Not changed:
+    - `reconcile_analysis_job` (operator-only SECURITY INVOKER, owned by postgres);
+    - the other `swing_analysis` triggers, which fire on INSERT or on columns the owner role cannot update.
+- **What else changes.** Nothing. Every body, signature, owner, security mode, grant, membership, trigger binding and
+  every other setting is kept. That includes M1's 5 s lock timeouts, the dispatch mark's 2 s, and any setting added
+  locally.
+- **Authority.** Apply through the normal migration runner, in one transaction. What the file does with that authority:
+  - postgres grants itself SET on `analysis_jobs_owner` (`with set true, inherit false`);
+  - it changes the 24 functions as that role (`SET LOCAL ROLE`), switches back (`RESET ROLE`) and revokes the grant,
+    the same way M1 handled ownership;
+  - it changes the two ENT-1D functions, which it owns, directly.
+- **Prerequisites, exactly as the preflight checks them** (any one missing stops the file and changes nothing):
+  1. `current_user` is `postgres` (P7-PRE-1).
+  2. M1 is applied (P7-PRE-2), and the 24 functions are owned by `analysis_jobs_owner` with M1's security modes while
+     the two ENT-1D helpers are owned by postgres as SECURITY INVOKER (P7-PRE-3).
+  3. Each of the 26 still carries exactly one `search_path` entry, `search_path=""` (P7-PRE-4); a second run therefore
+     stops here.
+  4. postgres holds a **direct** membership in `analysis_jobs_owner` with ADMIN OPTION (P7-PRE-5): a `pg_auth_members`
+     row with role analysis_jobs_owner, member postgres, `admin_option` true. ADMIN held only through another role does
+     not count.
+     - PostgreSQL 16 and later record that row when a non-superuser with CREATEROLE creates the role, as postgres does in
+       M1 on Supabase. The local runs observed it with grantor `supabase_admin`, the bootstrap superuser.
+     - If it is missing, a superuser or another direct holder of that ADMIN OPTION must first run
+       `GRANT analysis_jobs_owner TO postgres WITH ADMIN TRUE`; on hosted Supabase that means the platform.
+     - P7-PRE-5's message also suggests applying the file "as a role that may SET ROLE analysis_jobs_owner". That
+       cannot pass, because P7-PRE-1 requires postgres.
+  5. One transaction (P7-LOCK-TIMEOUT). Apply it only through the migration runner, which stops on the first error. An
+     ad hoc psql session must use `-1 -v ON_ERROR_STOP=1`; otherwise a failed run could leave the ENT-1D helpers
+     corrected and the owner's functions unchanged.
+- **Checks.**
+  - The preflight (P7-PRE-1..5) checks the identity, the transaction, M1's installed owners, security modes and
+    settings, and the ADMIN OPTION. It refuses a function whose search path was already changed.
+  - The preservation block (P7-POST-1..5) compares a before-snapshot: owners, security modes, bodies, grants, the other
+    settings, the memberships and the trigger bindings.
+  - The postflight (P7-POST-6..10) checks the corrected state:
+    - all 24 owner functions are corrected;
+    - both ENT-1D helpers are corrected;
+    - reconcile is untouched;
+    - the worker's grants in schema `public` (P7-POST-9): among the functions there that PUBLIC cannot execute, the
+      worker can execute exactly the nine, and all nine remain executable. A function PUBLIC can execute is skipped
+      entirely, even when the worker also holds a grant of its own;
+    - neither role has gained a membership, and postgres keeps no SET or INHERIT.
+- **What each worker-grant check covers.** They overlap, but none alone is the whole boundary:
+
+  | Check | Covers | Does not cover |
+  |---|---|---|
+  | M1 AJ-POST-8/9 | The M1 functions: which API roles and the worker can execute them (PUBLIC and inherited included, through `has_function_privilege`) | Functions outside M1 |
+  | M1 AJ-POST-26 | Explicit ACL entries naming `analysis_worker` on any table, column or function, in every schema: only the nine functions | Privileges the worker reaches through PUBLIC or an inherited role |
+  | P7-POST-9 | Schema `public`: the functions PUBLIC cannot execute | Any function PUBLIC can execute (skipped even when the worker also holds its own grant), other schemas |
+  | The test `analysis-jobs.search-path.integration.test.ts` (P8) | The routines the worker can call by name in the schemas it may use (USAGE), PUBLIC and inherited privileges included, with built-in routines (`pg_catalog`, `information_schema`, extension members) separated from application routines. SECURITY DEFINER routines among them, built-in or application, must be exactly the nine, each granted to the worker directly. An application routine reachable only through PUBLIC must be SECURITY INVOKER, so it runs with the worker's own privileges. No operator or cast may run a SECURITY DEFINER routine the worker can execute. The worker may create objects in no schema and must inherit from no role | Built-in SECURITY INVOKER routines are only counted (they run with the worker's own privileges). Trigger and event-trigger functions fire without an EXECUTE check, as part of the statement that fires them. The database TEMP privilege, which every role holds through PUBLIC, is not checked; it is why the definer routines carry a trusted search path. Definer routines in schemas the worker cannot use are not asserted (none on a fresh install). Schema USAGE is checked only when a name is looked up, so such a routine could still run for the worker through a view, a column default, a check or domain constraint, a policy, an index expression, aggregate support, type I/O or an operator estimator; of those paths only operators and casts are asserted |
+- **Replaying M1's postflight.** After P7, M1's own postflight no longer matches the live settings, because AJ-POST-4
+  pins `search_path=""`. The tests replay it with P7's settings substituted
+  (`supabase/tests/app-integration/analysis-jobs-search-path.ts`).
+- **Order and rollback.**
+  - Apply P7 together with M1, in the same release step, wherever M1 is applied. M1's definer functions are already
+    reachable by service_role (admission) and authenticated (the status reads).
+  - Apply it in any case before any direct database identity for the worker exists.
+  - There is no rollback step. A migration that restored `search_path = ''` would re-open the finding.
+- **Keep the bodies fully qualified.** Use schema-qualified application objects in future edits to privileged routines.
+- **Not covered by P7; covered by P8.** postgres-owned SECURITY DEFINER functions outside analysis jobs had the same
+  path pattern:
+  - `handle_new_user()` (`search_path=""`), with the invite-code helpers `auto_assign_coach_invite_code()` and
+    `generate_coach_invite_code()` (`search_path=""`);
+  - `link_student_to_coach(text)` (`search_path=public`).
+
+  `supabase/migrations/20261130120000_signup_coach_link_search_path.sql` (AG-WEB-READY-10-P8) sets
+  `search_path = pg_catalog, pg_temp` on all four:
+  - Authority: postgres owns them, so no role switch or membership is needed. Apply it as postgres through the
+    migration runner, after P7, in one transaction. An ad hoc psql session must use `-1 -v ON_ERROR_STOP=1`.
+  - It refuses (with the runner, or psql with ON_ERROR_STOP, before changing anything):
+    - a run outside one transaction (P8-LOCK-TIMEOUT; P8-TXN when the session already had a 3 s lock timeout);
+    - another identity (P8-PRE-1);
+    - a missing function (P8-PRE-2);
+    - another owner or security mode (P8-PRE-3);
+    - a search path other than the installed one, so a second run stops here (P8-PRE-4);
+    - a body other than the reviewed one, pinned by md5 (P8-PRE-5). A hosted body that differs even slightly stops the
+      file before any change; compare the md5s in the file with the target first.
+  - It keeps every grant and both trigger bindings: P8-POST-1 rechecks the identity, P8-POST-2 that the before-snapshot
+    exists, and P8-POST-3/4 compare it with the result. Its postflight checks:
+    - the trusted path on all four (P8-POST-5);
+    - that anon cannot execute `link_student_to_coach` directly, through PUBLIC or through an inherited role (P8-POST-6);
+    - that authenticated and service_role still can (P8-POST-7);
+    - that PUBLIC cannot execute `handle_new_user` (P8-POST-8);
+    - the exact trigger bindings (P8-POST-9/10).
+  - `auth.uid()`, which the coach link calls, is Supabase-managed and unchanged. It sets no path of its own, so it
+    inherits the caller's.
+  - What the change protects:
+    - the coach link and its use of the database's built-in types;
+    - the invite-code generator (SECURITY INVOKER: it runs with the identity of the role write that makes a coach).
+    - `handle_new_user()`'s body names no type, so for the signup path the setting is hardening against a later edit.
+  - Not changed and recorded for a separate decision: `handle_new_user()` keeps the explicit anon/authenticated EXECUTE
+    that Supabase's default privileges gave it. It cannot be called directly (it returns `trigger`), and trigger firing
+    does not check EXECUTE.

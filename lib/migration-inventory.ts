@@ -250,6 +250,22 @@ export const ANALYSIS_JOBS_P2_FILENAME =
   "20261127120000_analysis_jobs.sql";
 
 /**
+ * AG-WEB-READY-10-P7: a trusted search path (`pg_catalog, pg_temp`) on the 24 functions owned by analysis_jobs_owner and
+ * the two ENT-1D helpers that run inside them. Settings only; M1 is unchanged. (Registered by AG-WEB-READY-10-P8: P7
+ * shipped the file without this entry, which made every closed-world inventory check fail.)
+ */
+export const ANALYSIS_JOBS_SEARCH_PATH_P7_FILENAME =
+  "20261129120000_analysis_jobs_search_path.sql";
+
+/**
+ * AG-WEB-READY-10-P8: a trusted search path (`pg_catalog, pg_temp`) on the signup trigger function handle_new_user(), the
+ * coach-link RPC link_student_to_coach(text) and the two invite-code helpers. Settings only; bodies, owners, grants and
+ * trigger bindings are unchanged.
+ */
+export const SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME =
+  "20261130120000_signup_coach_link_search_path.sql";
+
+/**
  * Every approved checked-in migration filename, in timestamp order.
  * This is the closed-world set: anything on disk that is not listed here is a
  * failure, and anything listed here that is missing from disk is a failure.
@@ -286,6 +302,8 @@ export const APPROVED_MIGRATIONS: string[] = [
   ENT1D_EXECUTION_CLAIM_GUARD_FILENAME,
   ENT1D_SWING_VIDEO_SOURCE_GUARD_FILENAME,
   ANALYSIS_JOBS_P2_FILENAME,
+  ANALYSIS_JOBS_SEARCH_PATH_P7_FILENAME,
+  SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME,
 ];
 
 /** The exact number of approved checked-in migrations. */

@@ -20,6 +20,7 @@ import {
   admitSql, ageClaim, analysisRow, callAs, callAsTry, drainQueue, jobsOf, ledgerOfAnalysis, lit, operator, psql, psqlAsync, psqlTry,
   queueMode, readStateAs, resetControl, setControl, someoneWaitsOnLock, until, workerRpc,
 } from "./analysis-jobs-harness";
+import { currentM1Postflight } from "./analysis-jobs-search-path";
 
 const MIGRATION = readFileSync(path.resolve(__dirname, "../../migrations/20261127120000_analysis_jobs.sql"), "utf8");
 const WORKER_FUNCTIONS = [
@@ -90,7 +91,8 @@ describe("M1 privileges (matrix 27, 28, 34)", () => {
   });
 
   it("the postflight passes on this stack and fails closed on a second-grantor membership of the owner role (34)", () => {
-    const block = MIGRATION.slice(MIGRATION.indexOf("do $postflight$"), MIGRATION.indexOf("$postflight$;") + "$postflight$;".length);
+    // P7: M1's install-time postflight with AJ-POST-4's pinned search path switched to P7's (analysis-jobs-search-path.ts)
+    const block = currentM1Postflight();
     expect(block.length).toBeGreaterThan(1000);
     const clean = psqlTry(`begin;\n${block}\nrollback;`, "postgres");
     expect(clean.code, clean.err).toBe(0);
@@ -463,7 +465,7 @@ describe("reviews 1: limits, pause, identity, postflight tamper, acquire binding
   });
 
   it("the postflight fails closed on a privilege given to any other role (security 1)", () => {
-    const block = MIGRATION.slice(MIGRATION.indexOf("do $postflight$"), MIGRATION.indexOf("$postflight$;") + "$postflight$;".length);
+    const block = currentM1Postflight();
     const fn = psqlTry(`begin; create role zz_p2_scratch nologin; grant execute on function public.admit_analysis_job(uuid,uuid,boolean,text,jsonb) to zz_p2_scratch;\n${block}\nrollback;`);
     expect(fn.code).not.toBe(0);
     expect(fn.err).toContain("AJ-POST-22");

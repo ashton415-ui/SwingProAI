@@ -29,16 +29,13 @@ import { GET as getResultV1 } from "@/app/api/v1/analyses/[id]/route";
 import { runWorkerOnce, type WorkerVideoSource } from "@/lib/analysis-job-worker";
 import { createSyntheticFullSwingAdapter } from "@/lib/analysis-provider-adapter";
 import { ADMISSION_PAUSED_COPY, CLIENT_UPDATE_COPY, INTERRUPTED_UNRESOLVED_COPY, IN_PROGRESS_COPY, LIMIT_REACHED_COPY, NOT_FOUND_COPY, STALLED_COPY, SUPERSEDED_COPY } from "@/lib/analysis-attempt-precedence";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { claimAnalysisExecution } from "@/lib/analysis-execution-claim";
 import { createClient } from "@supabase/supabase-js";
 import { VIDEO_UNUSABLE_COPY } from "@/lib/swing-video-source";
 import { admin, cleanupFixtures, createAnalysis, createGolfer, row, setTier, type Golfer } from "./ent1d-fixtures";
 import { outboundViolations } from "./ent1d-app-setup";
 import { drainQueue, jobsOf, ledgerOfAnalysis, operator, psql, psqlTry, queueMode, resetControl, setControl, workerRpc } from "./analysis-jobs-harness";
-
-const MIGRATION = readFileSync(path.resolve(__dirname, "../../migrations/20261127120000_analysis_jobs.sql"), "utf8");
+import { currentM1Postflight } from "./analysis-jobs-search-path";
 
 const video: WorkerVideoSource = {
   async load(job) {
@@ -370,7 +367,8 @@ describe("A1: attempt identity, unreadable status, read/press agreement and putt
     }
     expect(psql(`select has_function_privilege('authenticated', '${fn}', 'EXECUTE');`)).toBe("t");
     expect(psql(`select proacl::text from pg_proc where oid = '${fn}'::regprocedure;`)).toBe(aclBefore); // review: grantor included
-    const block = MIGRATION.slice(MIGRATION.indexOf("do $postflight$"), MIGRATION.indexOf("$postflight$;") + "$postflight$;".length);
+    // P7: M1's install-time postflight with AJ-POST-4's pinned search path switched to P7's (analysis-jobs-search-path.ts)
+    const block = currentM1Postflight();
     resetControl(); // the postflight also requires the default control row
     const post = psqlTry(`begin;\n${block}\nrollback;`, "postgres");
     expect(post.code, post.err).toBe(0); // the restored grant is exactly the migration's
