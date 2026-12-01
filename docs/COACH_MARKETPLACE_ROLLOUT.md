@@ -44,7 +44,8 @@ CM1 does not modify:
 
 - the existing coach portal pages (`coach/page.tsx`, `coach/golfers/page.tsx`,
   `coach/lesson-plans/page.tsx`, `coach/reviews/page.tsx`);
-- `coach_golfer_relationships` (the golfer↔coach pairing mechanism);
+- `coach_golfer_relationships` (the legacy roster; see "Relationship stores in
+  the root app" below);
 - `coach_feedback` (coach-reviews-golfer's-swing notes — unrelated to the
   new golfer-reviews-coach `coach_reviews` table);
 - `lesson_plans` (curriculum/goals objects — unrelated to the new
@@ -54,6 +55,31 @@ CM1 does not modify:
 - the existing Stripe subscription checkout route
   (`app/api/stripe/checkout/route.ts`) or webhook
   (`app/api/webhooks/stripe/route.ts`).
+
+### Relationship stores in the root app
+
+*(AG-WEB-READY-10-P13 owner decision; outside CM1, which still changes
+neither table.)* The root app has two golfer↔coach relationship tables, and
+both are preserved with their data:
+
+- **`coach_student_relationships` — accepted invites.** A golfer creates the
+  row by entering the coach's invite code in My Lessons
+  (`link_student_to_coach`, which takes the golfer from the session). An
+  **active** row here is what makes a golfer eligible to receive a new lesson
+  from that coach: `create_coach_lesson_plan` (migration
+  `20261201120000_coach_lesson_plan_create.sql`) checks it at save time, and
+  the coach's New Plan form offers only these golfers. The existing profile
+  read policies (`users_coach_reads_students`,
+  `students_can_read_coach_profile`) already trust the same active row.
+- **`coach_golfer_relationships` — the legacy roster.** Its entries stay
+  readable under their existing policies and keep their statuses. A
+  legacy-only or pending entry confers **no** right to send a lesson.
+
+The coach's roster and "Active Golfers" count list each golfer once across
+both tables (active in either; pending in either and active in neither). The
+direct browser-role write closure from SEC-COACH1 is unchanged: relationships
+are created only by the invite function and lessons only by
+`create_coach_lesson_plan`.
 
 `coach_starter`/`coach_pro` remain exactly what they already were: golfer-
 analysis subscription SKUs a coach can buy for their own account. CM1

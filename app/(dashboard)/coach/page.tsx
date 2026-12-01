@@ -3,8 +3,15 @@ import { createClient } from "@/utils/supabase/server";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { Users, Video, BookOpen, MessageSquare } from "lucide-react";
+import { ROSTER_COPY, countActiveLessonPlans, readCoachRoster } from "@/lib/coach-roster";
 
 export const dynamic = "force-dynamic";
+
+// AG-WEB-READY-10-P13: "Active Golfers" counts the roster lib/coach-roster.ts reads — each golfer once, active in either
+// relationship store (an accepted invite or the legacy roster) — so a golfer who accepted this coach's invite is counted. A
+// count that could not be read (golfers, feedback or lessons) shows as unavailable, never as 0.
+// AG-WEB-READY-10-P13-A1: the roster is read completely (keyset pages; a failed later page is "Couldn't load", never a partial
+// count), and counting needs no names, so none are looked up here.
 
 export default async function CoachDashboardPage() {
   const session = await getServerSession();
@@ -13,14 +20,14 @@ export default async function CoachDashboardPage() {
   const { data: profile } = await supabase.from("users").select("role, full_name").eq("id", session.user.id).single();
   if (profile?.role !== "coach" && profile?.role !== "admin") redirect("/dashboard");
 
-  const [{ count: golferCount }, { count: feedbackCount }, { count: planCount }] = await Promise.all([
-    supabase.from("coach_golfer_relationships").select("*", { count: "exact", head: true })
-      .eq("coach_id", session.user.id).eq("status", "active"),
+  const [roster, feedback, planCount] = await Promise.all([
+    readCoachRoster(supabase, session.user.id, { names: false }),
     supabase.from("coach_feedback").select("*", { count: "exact", head: true })
       .eq("coach_id", session.user.id),
-    supabase.from("lesson_plans").select("*", { count: "exact", head: true })
-      .eq("coach_id", session.user.id).eq("status", "active"),
+    countActiveLessonPlans(supabase, session.user.id),
   ]);
+  const golferCount = roster.ok ? roster.activeCount : null;
+  const feedbackCount = feedback.error ? null : feedback.count ?? 0;
 
   return (
     <div className="max-w-5xl mx-auto px-6 py-10">
@@ -31,16 +38,20 @@ export default async function CoachDashboardPage() {
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-10">
         {[
-          { label: "Active Golfers", value: golferCount ?? 0, icon: <Users size={18} />, href: "/coach/golfers", color: "border-golf-green/20" },
-          { label: "Swing Reviews", value: feedbackCount ?? 0, icon: <Video size={18} />, href: "/coach/reviews", color: "border-white/5" },
-          { label: "Lesson Plans", value: planCount ?? 0, icon: <BookOpen size={18} />, href: "/coach/lesson-plans", color: "border-white/5" },
-          { label: "Feedback Given", value: feedbackCount ?? 0, icon: <MessageSquare size={18} />, href: "/coach/reviews", color: "border-white/5" },
+          { label: "Active Golfers", value: golferCount, icon: <Users size={18} />, href: "/coach/golfers", color: "border-golf-green/20" },
+          { label: "Swing Reviews", value: feedbackCount, icon: <Video size={18} />, href: "/coach/reviews", color: "border-white/5" },
+          { label: "Lesson Plans", value: planCount, icon: <BookOpen size={18} />, href: "/coach/lesson-plans", color: "border-white/5" },
+          { label: "Feedback Given", value: feedbackCount, icon: <MessageSquare size={18} />, href: "/coach/reviews", color: "border-white/5" },
         ].map((s) => (
           <Link key={s.label} href={s.href}
             className={`bg-golf-surface border ${s.color} rounded-4xl p-6 hover:border-golf-green/30 transition-colors`}>
             <div className="text-golf-green mb-4">{s.icon}</div>
             <p className="text-[9px] font-black uppercase tracking-widest text-gray-500 mb-2">{s.label}</p>
-            <p className="text-3xl font-mono font-black text-white">{s.value}</p>
+            {s.value === null ? (
+              <p className="text-sm font-semibold text-amber-200" data-count-unavailable="true">{ROSTER_COPY.countUnavailable}</p>
+            ) : (
+              <p className="text-3xl font-mono font-black text-white">{s.value}</p>
+            )}
           </Link>
         ))}
       </div>

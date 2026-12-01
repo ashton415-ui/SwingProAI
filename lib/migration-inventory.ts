@@ -266,6 +266,15 @@ export const SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME =
   "20261130120000_signup_coach_link_search_path.sql";
 
 /**
+ * AG-WEB-READY-10-P13: the one authorized lesson write. public.create_coach_lesson_plan(uuid, uuid, text, text), SECURITY
+ * DEFINER with the trusted search path: a signed-in coach creates one lesson plan for a golfer who has an ACTIVE accepted
+ * invite (coach_student_relationships), one lesson per draft id. EXECUTE for authenticated only. No table, policy or table
+ * grant changes: SEC-COACH1's direct-write closure stays in force.
+ */
+export const COACH_LESSON_PLAN_CREATE_P13_FILENAME =
+  "20261201120000_coach_lesson_plan_create.sql";
+
+/**
  * Every approved checked-in migration filename, in timestamp order.
  * This is the closed-world set: anything on disk that is not listed here is a
  * failure, and anything listed here that is missing from disk is a failure.
@@ -304,6 +313,7 @@ export const APPROVED_MIGRATIONS: string[] = [
   ANALYSIS_JOBS_P2_FILENAME,
   ANALYSIS_JOBS_SEARCH_PATH_P7_FILENAME,
   SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME,
+  COACH_LESSON_PLAN_CREATE_P13_FILENAME,
 ];
 
 /** The exact number of approved checked-in migrations. */
