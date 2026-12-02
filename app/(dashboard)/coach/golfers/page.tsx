@@ -2,8 +2,9 @@ import { getServerSession } from "@/utils/supabase/server";
 import { createClient } from "@/utils/supabase/server";
 import { redirect } from "next/navigation";
 import Link from "next/link";
-import { BookOpen, UserPlus, Users } from "lucide-react";
+import { BookOpen, Users } from "lucide-react";
 import { ROSTER_COPY, readCoachRoster, rosterLabel, type RosterEntry } from "@/lib/coach-roster";
+import InviteGolfer from "./InviteGolfer";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,11 @@ export const dynamic = "force-dynamic";
 // coach can tell apart by name (readyToSend); a connected golfer with the same name as another, or with no name, stays listed
 // as Connected with the reason and no action. A failed name lookup keeps the roster and its counts, withholds every action,
 // and says so with Try again.
+//
+// AG-WEB-READY-10-P14: "Invite Golfer" works. For a coach it opens a panel that asks the server, on that press only, for the
+// coach's own existing invite code (InviteGolfer.tsx, lib/coach-invite.ts) and explains where the golfer enters it. This page
+// still reads only `role` from the profile, so the code is never part of the roster's own payload. Admins, who this page
+// also admits for the roster, have no invite code: the control is not shown to them, and the server refuses anyone but a coach.
 
 const ACTION =
   "inline-flex items-center justify-center gap-2 min-h-11 min-w-11 px-4 rounded-xl bg-golf-green text-golf-dark text-xs font-black uppercase tracking-widest hover:bg-[#22C55E] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
@@ -52,9 +58,7 @@ export default async function CoachGolfersPage() {
             </p>
           )}
         </div>
-        <button className="px-5 py-2.5 bg-golf-green text-golf-dark font-black uppercase tracking-widest rounded-2xl text-[10px] flex items-center gap-2 hover:bg-[#22C55E] transition-all">
-          <UserPlus size={14} />Invite Golfer
-        </button>
+        {profile?.role === "coach" && <InviteGolfer />}
       </div>
 
       {!roster.ok ? (

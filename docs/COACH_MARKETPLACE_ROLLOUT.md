@@ -81,6 +81,15 @@ direct browser-role write closure from SEC-COACH1 is unchanged: relationships
 are created only by the invite function and lessons only by
 `create_coach_lesson_plan`.
 
+*(AG-WEB-READY-10-P14.)* A coach gets their own invite code from **My Golfers
+→ Invite Golfer**, which asks the server for it only when pressed
+(`lib/coach-invite.ts`). The verified caller must be the account the page was
+rendered for and must hold the coach role. The code is read from the caller's
+own profile row under the existing "Users can view own profile" policy, with
+no schema or privilege change. The roster page itself never reads the code.
+The feature does not generate, rotate, substitute or send codes: the existing
+trigger still assigns them, and the coach shares the code personally.
+
 `coach_starter`/`coach_pro` remain exactly what they already were: golfer-
 analysis subscription SKUs a coach can buy for their own account. CM1
 introduces no new meaning for those tier names and no marketplace-access
