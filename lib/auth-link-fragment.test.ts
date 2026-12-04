@@ -43,6 +43,12 @@ vi.mock("next/link", async () => {
   const { createElement } = await import("react");
   return { default: (p: Record<string, unknown>) => createElement("a", { ...p, href: p.href }) };
 });
+// AG-WEB-READY-10-P16: the resend-confirmation form has its own tests (lib/signup-resend.test.tsx); here a marker shows where the
+// notice places it (the state stand-in above would hand the notice's outcome to the form's own state)
+vi.mock("@/components/ResendConfirmation", async () => {
+  const { createElement } = await import("react");
+  return { default: () => createElement("div", { "data-stub": "resend-confirmation" }) };
+});
 
 import { AUTH_LINK_COPY, AUTH_LINK_SIGN_IN, addressWithoutFragment, endLinkSession, readAuthLinkFragment } from "@/lib/auth-link-fragment";
 import AuthLinkNotice from "@/components/AuthLinkNotice";
@@ -297,6 +303,8 @@ describe("AuthLinkNotice markup", () => {
     expect(html).not.toMatch(/check/i);
     expect(html).not.toMatch(/border-golf-green|text-golf-green/);
     expect(html).toContain("border-white/10");
+    // AG-WEB-READY-10-P16: a golfer who has just confirmed is not offered a new confirmation email
+    expect(html).not.toContain("resend-confirmation");
   });
 
   it("unusable link: its own fixed copy, never Auth's text", () => {
@@ -304,6 +312,14 @@ describe("AuthLinkNotice markup", () => {
     expect(html).toContain(`>${AUTH_LINK_COPY.link_unusable.heading.replace("'", "&#x27;")}</h2>`);
     expect(html).toContain(`>${AUTH_LINK_COPY.link_unusable.body.replace("'", "&#x27;")}</p>`);
     expect(html).not.toMatch(/invalid or has expired|otp|access_denied/i);
+  });
+
+  it("AG-WEB-READY-10-P16 unusable link: the Sign in link stays, and the resend-confirmation form follows it once, inside the card", () => {
+    const html = render("link_unusable");
+    expect(html.match(/data-stub="resend-confirmation"/g)).toHaveLength(1);
+    expect(html.indexOf(`${AUTH_LINK_SIGN_IN}</a>`)).toBeGreaterThan(-1);
+    expect(html.indexOf('data-stub="resend-confirmation"')).toBeGreaterThan(html.indexOf(`${AUTH_LINK_SIGN_IN}</a>`));
+    expect(html).toMatch(/<div data-stub="resend-confirmation"><\/div><\/div><\/section>$/);
   });
 
   // P15 pinned "Your email address is confirmed" for any `type=signup` address: blocker 2.

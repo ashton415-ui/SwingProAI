@@ -671,7 +671,7 @@ describe("sign-up page", () => {
   });
 
   // AG-AUTH-03: the action's completion replaces the form with one fixed next step, whatever the answer was
-  it("the completion: the fixed heading, body and one 44px sign-in link to /login; no form, alert, status or claim", async () => {
+  it("the completion: the fixed heading, body and one 44px sign-in link to /login; only the resend-confirmation form; no alert, status or claim", async () => {
     signup.mockResolvedValueOnce(CONTINUE);
     await (one(render(SignupPage).nodes, byType("form")).props.action as (f: FormData) => Promise<void>)(signupData());
     const { nodes, html } = render(SignupPage);
@@ -684,8 +684,11 @@ describe("sign-up page", () => {
     expect([link.props.href, textOf(link).trim()]).toEqual(["/login", "Sign in"]);
     expect(String(link.props.className)).toMatch(/\bmin-h-11\b/);
     expect(String(link.props.className)).toMatch(/focus-visible:outline-2/);
-    expect(all(nodes, byType("form"))).toHaveLength(0);
-    expect(all(nodes, byType("input"))).toHaveLength(0);
+    // AG-WEB-READY-10-P16: the signup form is gone; the one form is the resend-confirmation form with its single, empty email field
+    const resendForm = one(nodes, byType("form"));
+    expect(all([resendForm], byType("input")).map((i) => [i.props.id, i.props.type, i.props.name, i.props.defaultValue ?? null])).toEqual([["resend-email", "email", "email", null]]);
+    expect(all(nodes, byType("input"))).toHaveLength(1);
+    expect(textOf(submitButton(nodes)).trim().startsWith("Resend confirmation email")).toBe(true);
     expect(alerts(nodes)).toHaveLength(0);
     expect(statusText(nodes)).toBe("");
     expect(html).not.toMatch(/welcome|you(?:'|&#x27;)re signed in|account (?:has been|was|is) created|we(?:'|&#x27;)ve sent|email (?:has been|was) sent/i);

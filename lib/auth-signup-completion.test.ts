@@ -638,9 +638,14 @@ describe("C. the page, through the real action and the installed SDK", () => {
     expect(String(links[0].props.className)).toMatch(/\bmin-h-11\b/);
     expect(String(links[0].props.className)).toMatch(/\bw-full\b/);
     expect(String(links[0].props.className)).toMatch(/focus-visible:outline-2/);
-    // no form, field, hidden value, alert or status region remains; no branch-specific attribute
-    expect(all(nodes, (e) => ["form", "input", "button"].includes(e.type as string))).toEqual([]);
-    expect(all(nodes, (e) => e.props.role === "alert" || e.props.role === "status")).toEqual([]);
+    // no signup field, hidden value or alert remains; no branch-specific attribute. AG-WEB-READY-10-P16: the one form left is the
+    // resend-confirmation form (components/ResendConfirmation.tsx): one empty email field, its button and its own empty progress region
+    expect(all(nodes, (e) => e.type === "form")).toHaveLength(1);
+    expect(all(nodes, (e) => e.type === "input").map((i) => [i.props.id, i.props.type, i.props.name, i.props.defaultValue ?? null, i.props.value ?? null]))
+      .toEqual([["resend-email", "email", "email", null, null]]);
+    expect(all(nodes, (e) => e.type === "button").map((b) => [b.props.type, textOf(b).trim().startsWith("Resend confirmation email")])).toEqual([["submit", true]]);
+    expect(all(nodes, (e) => e.props.role === "alert")).toEqual([]);
+    expect(all(nodes, (e) => e.props.role === "status").map((s) => [s.props.className, textOf(s)])).toEqual([["sr-only", ""]]);
     expect(html).not.toMatch(/type="hidden"|data-outcome|data-session|data-duplicate/);
     expect(html).not.toMatch(CLAIMS);
     expect(leaked(html)).toEqual([]);

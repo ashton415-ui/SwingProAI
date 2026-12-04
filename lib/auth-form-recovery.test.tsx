@@ -570,7 +570,8 @@ describe("sign-up: effective pending state, one request at a time, honest uncert
     expect(rt.formPending).toBe(false);
     expect(alerts(after.nodes)).toEqual([]);
     expect(status(after.nodes)).toBe("");
-    expect(all(after.nodes, (e) => e.type === "form")).toEqual([]);
+    // AG-WEB-READY-10-P16: the signup form is replaced; the one form left is the resend-confirmation form (one email field)
+    expect(all(after.nodes, (e) => e.type === "form").map((f) => all([f], (e) => e.type === "input").map((i) => i.props.id))).toEqual([["resend-email"]]);
     expect(all(after.nodes, (e) => e.type === "h2").map((h) => textOf(h).trim())).toEqual([COPY.continueHeading]);
     expect(all(after.nodes, (e) => e.type === "a").map((a) => [a.props.href, textOf(a).trim()])).toEqual([["/login", "Sign in"]]);
     expect(win.location.href).toBe("about:blank");

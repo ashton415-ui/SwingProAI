@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, LogIn, UserRound } from "lucide-react";
+import ResendConfirmation from "@/components/ResendConfirmation";
 import {
   AUTH_LINK_COPY,
   AUTH_LINK_SIGN_IN,
@@ -99,6 +100,8 @@ export default function AuthLinkNotice() {
           <LogIn aria-hidden="true" size={16} />
           {AUTH_LINK_SIGN_IN}
         </Link>
+        {/* AG-WEB-READY-10-P16: an expired or used link can mean the account still needs confirming */}
+        {unusable && <ResendConfirmation />}
       </div>
     </section>
   );
