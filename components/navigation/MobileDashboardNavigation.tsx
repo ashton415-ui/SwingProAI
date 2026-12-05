@@ -93,15 +93,26 @@ export default function MobileDashboardNavigation({
           </span>
         </Link>
 
-        <div className="flex items-center gap-2 min-w-0">
-          <p className="hidden sm:block text-[9px] font-bold uppercase tracking-widest text-gray-500 truncate max-w-[120px]">
-            {displayName}
-          </p>
-          <span
-            className={`text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border shrink-0 ${roleBadgeClassName}`}
-          >
-            {roleLabel}
-          </span>
+        {/* flex-1 (zero basis): this group takes only the room the brand link leaves, so a long account label never
+            squeezes the wordmark. Its 8.25rem floor (the widest badge, "Coach Pro", beside the 44px menu control) is
+            below what it already gets at 320px; on narrower screens the wordmark truncates rather than anything overlapping. */}
+        <div className="flex flex-1 items-center justify-end gap-2 min-w-[8.25rem]">
+          {/* The signed-in account, shown with the menu closed at every width below lg: the layout's verified label
+              (display name, else full name, else the account's email) above the plan/role badge. A long label is
+              truncated visually; its full text stays in the accessibility tree. A blank label is not shown. */}
+          <div className="flex flex-col items-end gap-0.5 min-w-0 max-w-[16rem]">
+            {typeof displayName === "string" && displayName.trim() !== "" && (
+              <p className="max-w-full truncate text-[11px] font-semibold leading-4 text-gray-200">
+                <span className="sr-only">Signed in as </span>
+                {displayName}
+              </p>
+            )}
+            <span
+              className={`text-[8px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border shrink-0 ${roleBadgeClassName}`}
+            >
+              {roleLabel}
+            </span>
+          </div>
           <button
             type="button"
             onClick={() => setIsDrawerOpen(true)}

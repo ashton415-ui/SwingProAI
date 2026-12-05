@@ -134,7 +134,7 @@ describe("[guard] 08-P1 static contract of the final source", () => {
       "utils/supabase/session-storage.ts": "67f634426c16b42fe469fd0ed27a7008af19a584ce115780cf53ad007ee677f2",
       "utils/supabase/session-cookie-layout.ts": "9b1862271b1f577c71766e080fac9285e5e213dbc2966f2b06356531ea303f21",
       "components/navigation/EndSessionForm.tsx": "72ae4a64ba40e81c2dddd5c528f6d4e88fa390bf9a9ae677100b2910adb50347",
-      "components/navigation/MobileDashboardNavigation.tsx": "e860a575f92d3c234a8d9051121455f6be91e391d902212421c683e75187e512",
+      "components/navigation/MobileDashboardNavigation.tsx": "3662733455bbb2e0fdedb288476689c50c869ef71870ec755e9fc5fe649a8da0", // AG-WEB-READY-10-P17 bytes (portrait account header), owner-approved re-pin
       "utils/supabase/admin.ts": "1a2fe018aa8f1a21378ab3114f60716b96ee193a6298ae46e1d6b900e953046e",
       "utils/supabase/session-lease.ts": "47baefe37a4704c9c9d1c9b3129814701e98fbba9eb5b9ddf4d1b612f76aa624",
       "utils/supabase/session-resume.ts": "dbb417eb2de4e3b7d91632f526a23b9a10aa221e100255debb7f55b4c2213cbe",
