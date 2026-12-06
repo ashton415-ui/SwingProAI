@@ -2284,15 +2284,25 @@ describe("P18: an unchanged selection keeps one upload identity when its duratio
       readyState: 0, duration: Number.NaN, videoWidth: 0, videoHeight: 0, paused: true, ended: false, playbackRate: 1, muted: false,
       /** playback cannot pass this time (a stalled decoder); Infinity: plays normally */
       stallAt: Number.POSITIVE_INFINITY,
-      get currentTime() { return time; },
+      /** P19: where the media really ends when that is before `mediaSeconds` (the clip is shorter than reported); playback
+       *  ends there (`ended`, paused, currentTime at that time). Infinity: the media ends at `mediaSeconds`. */
+      endAt: Number.POSITIVE_INFINITY,
+      /** P19 review: as Chrome does once the media has ended, report the announced duration as currentTime (observed in real
+       *  Chrome with a file cut short: currentTime 8 after the media ended at 5.54 s) */
+      reportsAnnouncedDurationWhenEnded: false,
+      /** P19 review: play() starts from 0 whatever the seek said (an element that had ended, as the reviewer described) */
+      playsFromZero: false,
+      get currentTime() { return element.ended && element.reportsAnnouncedDurationWhenEnded ? element.duration : time; },
       set currentTime(t: number) { time = t; element.ended = false; queueMicrotask(() => fire("seeked")); },
       addEventListener: (type: string, fn: () => void) => { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(fn); },
       removeEventListener: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
       play: () => {
         element.paused = false;
+        if (element.playsFromZero) time = 0;
         ticker = setInterval(() => {
-          time = Math.min(mediaSeconds, element.stallAt, time + 0.05 * element.playbackRate);
-          if (time >= mediaSeconds) { element.ended = true; element.pause(); }
+          const end = Math.min(mediaSeconds, element.endAt);
+          time = Math.min(end, element.stallAt, time + 0.05 * element.playbackRate);
+          if (time >= end) { element.ended = true; element.pause(); }
         }, 50);
         return Promise.resolve();
       },
@@ -2374,13 +2384,14 @@ describe("P18: an unchanged selection keeps one upload identity when its duratio
   function installReencoder(element: () => { currentTime: number }, baseBytes: number) {
     const recordings: { from: number; to: number; bytes: number }[] = [];
     let starts = 0;
+    let onStart: ((n: number) => void) | undefined;
     class Recorder {
       state = "inactive";
       ondataavailable: ((e: { data: Blob }) => void) | null = null;
       onstop: (() => void) | null = null;
       onerror: (() => void) | null = null;
       private from = 0;
-      start() { starts += 1; this.state = "recording"; this.from = element().currentTime; }
+      start() { starts += 1; this.state = "recording"; this.from = element().currentTime; onStart?.(starts); }
       stop() {
         if (this.state === "inactive") return;
         this.state = "inactive";
@@ -2408,6 +2419,8 @@ describe("P18: an unchanged selection keeps one upload identity when its duratio
     return {
       recordings,
       starts: () => starts,
+      /** P19: runs `fn` as each recording starts (its 1-based number), e.g. to make the media end early from then on */
+      whenRecordingStarts(fn: (n: number) => void) { onStart = fn; },
       /** the golfer leaves the page (another app, the phone locked): the page becomes hidden */
       hidePage() { doc.visibilityState = "hidden"; for (const fn of Array.from(docListeners.get("visibilitychange") ?? [])) fn(); },
       visibilityListeners: () => docListeners.get("visibilitychange")?.size ?? 0,
@@ -3247,6 +3260,358 @@ describe("P18: an unchanged selection keeps one upload identity when its duratio
     sent = [];
     await startRun(page);
     expect(rowRanges()).toEqual(["0–7.85"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  // ── P19: a recording the media ends short of an explicit end is never used ──────────────────────────────────────────
+  // The golfer placed the end inside the clip; while the clip is being converted, the media ends before that end (it is
+  // shorter than the browser reported: here at 5.537 s, the end still 6 s). Source-video time decides whether the recording
+  // reached the selected end: the short recording is discarded, nothing is sent, the golfer is told, and the trim then ends
+  // where the video does. An untouched end ("through the end of the clip") still completes when the media ends.
+  const ENDED_EARLY = "This video ended before the end of your trim, so nothing was sent. Your trim now ends where the video ends — check it, then tap Run Analyzer again.";
+  const trafficOf = (requests: Sent[]) => ({
+    authorizations: requests.filter((r) => r.url === "/api/v1/uploads/authorize").length,
+    transfers: requests.filter((r) => r.url === TUS_ENDPOINT || r.url.startsWith(`${TUS_ENDPOINT}/`)).length,
+    finalizeCalls: requests.filter((r) => r.url === "/api/v1/uploads/finalize").length,
+    analysisRequests: requests.filter((r) => r.url === "/api/v1/analyses" || r.url === "/api/analyze-swing").length,
+  });
+  const NO_TRAFFIC = { authorizations: 0, transfers: 0, finalizeCalls: 0, analysisRequests: 0 };
+  /** The timeline's length: the trim handles' maximum (the duration the page knows). */
+  const timelineMax = (page: Mounted) => findAll(page.nodes(), (n) => n.type === "input" && n.props.type === "range")[1]?.props.max;
+  /** Both trim handles and Run are there and not disabled. */
+  const controlsUsable = (page: Mounted) => {
+    const sliders = findAll(page.nodes(), (n) => n.type === "input" && n.props.type === "range");
+    return sliders.length === 2 && sliders.every((s) => s.props.disabled !== true) && runButton(page) !== null;
+  };
+  /** A trim of an 8 s clip that must be converted, set with the trim handles; once a recording starts, the media ends at
+   *  `endsAt` (the injected fault: the clip is shorter than its reported duration). */
+  async function explicitTrimEndingEarly(start: number, end: number, endsAt: number) {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimEnd(page, end);
+    dragTrimStart(page, start);
+    rec.whenRecordingStarts(() => { clip.element.endAt = endsAt; });
+    return { page, clip, rec };
+  }
+
+  it("P19: an explicit 1–6 s trim whose media ends at 5.537 s after its recording started sends nothing; the golfer is told, the controls stay usable and the trim now ends where the video ends; Run then records 1 s to that end once: one object and one matching row", async () => {
+    const { page, rec } = await explicitTrimEndingEarly(1, 6, 5.537);
+    expect(displayedRange(page)).toBe("1.00–6.00");
+    sent = [];
+    await startRunWithClock(page);
+    const attempt = {
+      recorded: rec.recordings.map((r) => `${r.from}–${r.to}`),
+      traffic: trafficOf(sent),
+      storedObjects: storedObjects().length,
+      rows: rowRanges(),
+    };
+    expect.soft(attempt, "the incomplete attempt").toEqual({ recorded: ["1–5.537"], traffic: NO_TRAFFIC, storedObjects: 0, rows: [] });
+    expect(banner(page)).toContain(ENDED_EARLY);
+    expect(page.text()).not.toContain("Analysis Complete");
+    expect(controlsUsable(page), "the trim handles and Run stay usable").toBe(true);
+    expect(displayedRange(page), "the timeline now ends where the video does").toBe("1.00–5.54");
+    expect(timelineMax(page), "the timeline's length is where the media ended").toBe(5.537);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(2);
+    expect(rec.recordings[1]).toMatchObject({ from: 1, to: 5.537 });
+    expect(trafficOf(sent)).toMatchObject({ authorizations: 1, finalizeCalls: 1 });
+    expect(Number(sent.find((r) => r.url === TUS_ENDPOINT && r.method === "POST")!.uploadLength), "the stored clip is that recording").toBe(rec.recordings[1].bytes);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–5.537"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("P19: after the early end the trim's end is the clip's own end (no longer a placed one): a later duration report from the browser moves it with the clip", async () => {
+    const { page, clip } = await explicitTrimEndingEarly(1, 6, 5.537);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(ENDED_EARLY);
+    clip.durationChanges(5.6);
+    expect(displayedRange(page)).toBe("1.00–5.60");
+  });
+
+  it("P19: after that message the golfer can instead move the end handle (to 5 s): one recording of 1–5 s, one object, one 1–5 row", async () => {
+    const { page, rec } = await explicitTrimEndingEarly(1, 6, 5.537);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(ENDED_EARLY);
+    expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+    dragTrimEnd(page, 5);
+    expect(displayedRange(page)).toBe("1.00–5.00");
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(2);
+    expect(rec.recordings[1].from).toBe(1);
+    expect(rec.recordings[1].to).toBeGreaterThanOrEqual(5);
+    expect(rec.recordings[1].to).toBeLessThan(5.1);
+    expect(trafficOf(sent)).toMatchObject({ authorizations: 1, finalizeCalls: 1 });
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–5"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("P19: when too little of the clip is left after the start (start 5.4 s, end 6 s, media ends at 5.537 s) nothing is sent and the golfer is asked to move the handles; once the start fits, the end is set to the video's end and then recorded once", async () => {
+    const { page, rec } = await explicitTrimEndingEarly(5.4, 6, 5.537);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(TRIM_NO_LONGER_FITS);
+    expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+    expect(storedObjects()).toHaveLength(0);
+    expect(controlsUsable(page)).toBe(true);
+    dragTrimStart(page, 4);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(END_MOVED);
+    expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(2);
+    expect(rec.recordings[1]).toMatchObject({ from: 4, to: 5.537 });
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["4–5.537"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it.each([
+    ["the finalize answer (after the video row was saved)", "finalize-answer" as const],
+    ["the transfer acknowledgement (after Storage stored every byte)", "transfer-answer" as const],
+  ])("P19: after the early end, the retry of the recovered selection after losing %s keeps its upload id and bytes: one conversion, one object, one 1–5.537 row", async (_label, which) => {
+    const { page, rec } = await explicitTrimEndingEarly(1, 6, 5.537);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(ENDED_EARLY);
+    expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+    const all: Sent[] = [];
+    fault = which;
+    dropping = which === "transfer-answer";
+    sent = [];
+    await startRunWithClock(page);
+    dropping = false;
+    all.push(...sent);
+    expect(banner(page)).toContain(which === "finalize-answer" ? ANALYZE.uploadFailed : ANALYZE.uploadUnconfirmed);
+    for (let k = 0; k < 2 && runButton(page) !== null; k++) {
+      sent = [];
+      await startRunWithClock(page);
+      all.push(...sent);
+    }
+    expect(rec.recordings, "the discarded short recording, then one conversion").toHaveLength(2);
+    expect(idsSeen(all.filter((r) => r.url === "/api/v1/uploads/authorize" || r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    const creates = all.filter((r) => r.url === TUS_ENDPOINT && r.method === "POST");
+    expect(creates).toHaveLength(1);
+    expect(Number(creates[0].uploadLength)).toBe(rec.recordings[1].bytes);
+    for (const body of all.filter((r) => r.url === "/api/v1/uploads/finalize").map(bodyOf)) expect(body).toMatchObject({ trimStart: 1, trimEnd: 5.537 });
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–5.537"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it.each([
+    ["ends 0.05 s short of it (7.90 s): ordinary timestamp rounding, the recording is complete", 7.9, true],
+    ["ends 0.15 s short of it (7.80 s): the recording is short and is not used", 7.8, false],
+  ])("P19: an explicit end at 7.95 s whose media %s", async (_label, endsAt, complete) => {
+    const { page, rec } = await explicitTrimEndingEarly(1, 7.95, endsAt);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(1);
+    if (complete) {
+      expect(storedObjects()).toHaveLength(1);
+      expect(rowRanges()).toEqual(["1–7.95"]);
+      expect(page.text()).toContain("Analysis Complete");
+    } else {
+      expect(banner(page)).toContain(ENDED_EARLY);
+      expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+      expect(storedObjects()).toHaveLength(0);
+    }
+  });
+
+  it.each([
+    ["reports where the media ended (5.537 s)", false, "0–5.537", "0.00–5.54"],
+    ["reports the announced 8 s as Chrome does (the end is the last time sampled while playing)", true, "0–5.5", "0.00–5.50"],
+  ])("P19: an untouched end means through the end of the clip: a whole clip that must be converted and whose media ends at 5.537 s (8 s reported) completes once, and when the browser %s the saved trim and the timeline name that end", async (_label, chromeLike, row, shown) => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    clip.element.reportsAnnouncedDurationWhenEnded = chromeLike;
+    rec.whenRecordingStarts(() => { clip.element.endAt = 5.537; });
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(1);
+    expect(rec.recordings[0].from).toBe(0);
+    expect(trafficOf(sent)).toMatchObject({ authorizations: 1, finalizeCalls: 1 });
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges(), "the saved trim names the end the media reached").toEqual([row]);
+    expect(displayedRange(page)).toBe(shown);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  // ── P19 review: Chrome reports the announced duration as currentTime after the media ended ─────────────────────────
+  it("P19 review: with Chrome's report (currentTime 8 after the media ended at 5.537 s) an explicit 1–6 s trim still sends nothing; the trim then ends at the last time sampled while playing, and Run records that range once: one object, one matching row", async () => {
+    const { page, clip, rec } = await explicitTrimEndingEarly(1, 6, 5.537);
+    clip.element.reportsAnnouncedDurationWhenEnded = true;
+    sent = [];
+    await startRunWithClock(page);
+    const attempt = { recorded: rec.recordings.length, traffic: trafficOf(sent), storedObjects: storedObjects().length, rows: rowRanges() };
+    expect.soft(attempt, "the incomplete attempt").toEqual({ recorded: 1, traffic: NO_TRAFFIC, storedObjects: 0, rows: [] });
+    expect(banner(page)).toContain(ENDED_EARLY);
+    expect(controlsUsable(page)).toBe(true);
+    expect(displayedRange(page)).toBe("1.00–5.50");
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(2);
+    expect(rec.recordings[1].from).toBe(1);
+    expect(trafficOf(sent)).toMatchObject({ authorizations: 1, finalizeCalls: 1 });
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–5.5"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("P19 review: with Chrome's report at a media end that is the clip's real end (8 s), an explicit end at 7.95 s is reached: one object, one 1–7.95 row", async () => {
+    const { page, clip } = await explicitTrimEndingEarly(1, 7.95, Number.POSITIVE_INFINITY);
+    clip.element.reportsAnnouncedDurationWhenEnded = true;
+    sent = [];
+    await startRunWithClock(page);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–7.95"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("P19 review: the rounding boundary — a media end exactly 0.1 s short of an explicit end (7.95 s, media ends at 7.85 s) is reached", async () => {
+    const { page } = await explicitTrimEndingEarly(1, 7.95, 7.85);
+    sent = [];
+    await startRunWithClock(page);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–7.95"]);
+  });
+
+  // ── P19-A1: an end-of-media read that repeats the announced duration is not evidence of reaching an endpoint ──────────
+  /** The end handle's value and the timeline's length after an early end: the end the page took from playback. */
+  const learnedEnd = (page: Mounted) => Number(timelineMax(page));
+
+  it("P19-A1: an explicit end at 7.95 s whose media ends at 7.80 s, while the browser reports the announced 8 s at the end (as Chrome does), sends nothing; the golfer is told, the controls stay usable, and Run then records the end playback reached once: one object, one matching row", async () => {
+    const { page, clip, rec } = await explicitTrimEndingEarly(1, 7.95, 7.8);
+    clip.element.reportsAnnouncedDurationWhenEnded = true;
+    sent = [];
+    await startRunWithClock(page);
+    const attempt = { traffic: trafficOf(sent), storedObjects: storedObjects().length, rows: rowRanges() };
+    expect.soft(attempt, "the incomplete attempt").toEqual({ traffic: NO_TRAFFIC, storedObjects: 0, rows: [] });
+    expect(banner(page)).toContain(ENDED_EARLY);
+    expect(controlsUsable(page), "the trim handles and Run stay usable").toBe(true);
+    const end = learnedEnd(page);
+    expect(end, "the end playback reached, never the announced 8 s").toBeLessThanOrEqual(7.8);
+    expect(end).toBeGreaterThan(7.6);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(2);
+    expect(rec.recordings[1].from).toBe(1);
+    expect(trafficOf(sent)).toMatchObject({ authorizations: 1, finalizeCalls: 1 });
+    expect(Number(sent.find((r) => r.url === TUS_ENDPOINT && r.method === "POST")!.uploadLength), "the stored clip is that recording").toBe(rec.recordings[1].bytes);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual([`1–${end}`]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("P19-A1: an untouched end from 1 s whose media ends at 7.81 s, while the browser reports the announced 8 s, saves the end playback reached (never 1–8): one object, one row naming at most 7.81 s", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    clip.element.reportsAnnouncedDurationWhenEnded = true;
+    rec.whenRecordingStarts(() => { clip.element.endAt = 7.81; });
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(1);
+    expect(storedObjects()).toHaveLength(1);
+    const [row] = Array.from(rows.values());
+    expect.soft(row?.trimEnd, "the saved end is where playback was seen, never the announced 8 s").toBeLessThanOrEqual(7.81);
+    expect(row).toMatchObject({ trimStart: 1 });
+    expect(row?.trimEnd).toBeGreaterThan(7.6);
+    expect(displayedRange(page)).toBe(`1.00–${row!.trimEnd!.toFixed(2)}`);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("P19-A1: an untouched end whose last sample before a healthy end lies exactly at the rounding edge (start 0.01 s, clip 4.11 s, last sample 4.01 s) keeps the clip's end: 0.01–4.11, not a 0.1 s shorter row", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(4.11);
+    dragTrimStart(page, 0.01);
+    clip.element.reportsAnnouncedDurationWhenEnded = true;
+    rec.whenRecordingStarts(() => { clip.element.endAt = 4.11; });
+    sent = [];
+    await startRunWithClock(page);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["0.01–4.11"]);
+  });
+
+  it("P19-A1: the same browser report at a healthy media end keeps a whole clip whole: an untouched end over the full 8 s saves 0–8 (no correction within rounding)", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    clip.element.reportsAnnouncedDurationWhenEnded = true;
+    sent = [];
+    await startRunWithClock(page);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["0–8"]);
+  });
+
+  it("P19 review: an untouched end whose start lies past where the media really ends (start 6 s, media ends at 5.537 s) records nothing usable and sends nothing; the golfer is asked to move the handles, and the timeline is not told an end it never saw", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 6);
+    rec.whenRecordingStarts(() => { clip.element.endAt = 5.537; });
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(TRIM_NO_LONGER_FITS);
+    expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+    expect(storedObjects()).toHaveLength(0);
+    expect(rowRanges()).toEqual([]);
+    expect(displayedRange(page)).toBe("6.00–8.00");
+    expect(timelineMax(page), "no end the page never saw after the start").toBe(8);
+    expect(controlsUsable(page)).toBe(true);
+  });
+
+  it("P19 review: playback that restarts from 0 instead of the selected start (start 6 s) is never used: nothing is sent and the golfer is asked to move the handles", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 6);
+    clip.element.playsFromZero = true;
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(TRIM_NO_LONGER_FITS);
+    expect(trafficOf(sent)).toEqual(NO_TRAFFIC);
+    expect(storedObjects()).toHaveLength(0);
+  });
+
+  it("P19 review: after an explicit early end, a duration report of 8 s again moves the (now untouched) end back to 8; Run then finds the media's real end again and saves the clip with a matching 1–5.537 row, not 1–8", async () => {
+    const { page, clip, rec } = await explicitTrimEndingEarly(1, 6, 5.537);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(ENDED_EARLY);
+    clip.durationChanges(8);
+    expect(displayedRange(page)).toBe("1.00–8.00");
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(2);
+    expect(storedObjects()).toHaveLength(1);
+    expect(rowRanges()).toEqual(["1–5.537"]);
+    expect(displayedRange(page)).toBe("1.00–5.54");
     expect(page.text()).toContain("Analysis Complete");
   });
 });

@@ -641,7 +641,15 @@ describe("frozen read-only dependencies", () => {
     // made impossible sends nothing at that press (a placed end past the clip is set to the video's end for the golfer to
     // check; otherwise the golfer moves the handles); the timeline draws the selected region within the clip. Transfer,
     // finalize route and owner checks unchanged.
-    ["app/(dashboard)/analyze/page.tsx", "43e534b0d17e4425e2ea8565a7a47188e9790c2b62106682e8ac2721c947b168"],
+    // AG-WEB-READY-10-P19 (retargeted from 43e534b0…): a clip converted in the page counts as recorded only when the source time
+    // the page saw while it played reached an end the golfer placed (within 0.1 s: timestamp rounding; a currentTime read after
+    // the media ended is believed only as a plausible continuation, since a browser may report the announced duration there); short
+    // of it the recording is discarded and nothing is sent, and the trim then ends where the video ends. An untouched end
+    // completes when the media ends after the start, and the recorded trim names the end it really reached. Transfer,
+    // finalize route and owner checks unchanged.
+    // AG-WEB-READY-10-P19-A1 (retargeted from 526c2914…): a currentTime read after the media ended that repeats the announced
+    // duration is no evidence of how far the media went; the end is then the last source time sampled while the clip played.
+    ["app/(dashboard)/analyze/page.tsx", "29c5ccbd337ed662140e7945ed0361007d4b12c2863b300b408106816999baa2"],
     // AG-WEB-READY-10-P4 (QA): the four requests' definition left the page, so it is pinned here too — the sender, the
     // web endpoints' boundary, the four web endpoints and the build-time opt-in in next.config.mjs.
     ["lib/protected-web-requests.ts", "61a4cf5265eb017745584e404c875c0cbcdf96ee613faca4bf2740b93b1fbd01"],

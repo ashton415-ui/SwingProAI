@@ -607,6 +607,24 @@ const CLIP_TRIM_INVALID_MESSAGE =
  *  the video ends, and the golfer checks it before anything is sent. */
 const CLIP_END_MOVED_MESSAGE =
   "This video is shorter than the end you chose, so your trim now ends where the video ends. Check the trim, then tap Run Analyzer again.";
+/** AG-WEB-READY-10-P19: while the clip was being prepared, its media ended before the end the golfer placed (the clip is
+ *  shorter than the browser had reported). The short recording is discarded and nothing is sent; the trim now ends where the
+ *  video ends, for the golfer to check or move before running again. */
+const CLIP_ENDED_EARLY_MESSAGE =
+  "This video ended before the end of your trim, so nothing was sent. Your trim now ends where the video ends — check it, then tap Run Analyzer again.";
+/** P19: a media end within this much of an end the golfer placed is ordinary timestamp rounding (the last frame's time), so
+ *  that recording reached the end; the same 0.1 s the direct path treats as the clip's own end. */
+const END_TIMESTAMP_TOLERANCE_SECONDS = 0.1;
+/** P19 review: once the media has ended, a browser may report the duration it had announced as currentTime even when the media data
+ *  stopped earlier (a file cut short: currentTime 8 for media that ended at 5.54 s). A currentTime read after the end is
+ *  believed only as a plausible continuation of the playback the page saw — at most this far past the furthest time it
+ *  sampled while the clip played (a few sampling steps at the conversion's double speed); otherwise that sampled time is the
+ *  end. Floating-point slack for the boundary comparisons: SECONDS_EPSILON. */
+const PLAUSIBLE_CONTINUATION_SECONDS = 0.25;
+const SECONDS_EPSILON = 1e-6;
+/** P19-A1: a currentTime read after the media ended that is within this of the announced duration repeats that duration:
+ *  it is not evidence of how far the media went (a cut file's real end can lie anywhere before it). */
+const ANNOUNCED_REPEAT_SECONDS = 0.001;
 
 /** A2. This page's own fixed messages: the only error text a failed analysis shows as it is. */
 const PAGE_MESSAGES: ReadonlySet<string> = new Set([
@@ -626,6 +644,7 @@ const PAGE_MESSAGES: ReadonlySet<string> = new Set([
   CLIP_TIMING_UNREADABLE_MESSAGE,
   CLIP_TRIM_INVALID_MESSAGE,
   CLIP_END_MOVED_MESSAGE,
+  CLIP_ENDED_EARLY_MESSAGE,
 ]);
 
 /** A3. The fixed copy for a request of this page that was not sent because its account could not be confirmed. */
@@ -679,6 +698,9 @@ export default function AnalyzePage() {
   // clip's own end (untouched, or brought back to the handle's furthest position), which follows the duration. A ref, so
   // the metadata handler (registered once per preview) reads the current value.
   const endPlacedRef = useRef(false);
+  // P19 review: set while preparing a clip whose untouched end (the clip's own end) turned out earlier than the duration the
+  // page knew — the end the media really reached; the press then records that end as the selection's (null otherwise).
+  const preparedEndRef = useRef<number | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoAspect, setVideoAspect] = useState<number | null>(null);
 
@@ -1032,6 +1054,7 @@ export default function AnalyzePage() {
   const getTrimmedBlob = async (): Promise<Blob> => {
     const video = videoRef.current;
     if (!video || !file) throw new Error("No video loaded");
+    preparedEndRef.current = null;
 
     // Skip transcode if already small and no trim needed. This fast path is
     // deliberate — it must never be gated on MediaRecorder/captureStream.
@@ -1057,6 +1080,9 @@ export default function AnalyzePage() {
     }
 
     setIsTrimming(true);
+    // P19: whether the golfer placed the end (an exact time the recording must reach) or left it as the clip's own end
+    // (reached when the media ends). The handles are disabled while the clip is prepared.
+    const explicitEnd = endPlacedRef.current;
 
     // Preprocessing IS required below. Every exit must either deliver the
     // processed clip or reject — never silently substitute the original file.
@@ -1075,6 +1101,14 @@ export default function AnalyzePage() {
       // drawn then) is a partial clip and fails closed — it must never reach Storage or analysis.
       let reachedEnd = false;
       let hiddenHandler: (() => void) | undefined;
+      // P19 review: the furthest source time the page saw while the clip was playing (sampled on each drawn frame and each
+      // check), the evidence of how far the media really went — see PLAUSIBLE_CONTINUATION_SECONDS.
+      let lastPlayed = Number.NEGATIVE_INFINITY;
+      const samplePlaying = () => {
+        if (video.ended || video.paused) return;
+        const now = video.currentTime;
+        if (now > lastPlayed) lastPlayed = now;
+      };
 
       const cleanup = () => {
         // 1. Drop the pending seeked listener FIRST, so the currentTime
@@ -1121,6 +1155,38 @@ export default function AnalyzePage() {
         reject(new Error(PREPROCESSING_FAILED_MESSAGE));
       };
 
+      /**
+       * P19: the media ended at `endedAt`, before the end the golfer placed — the recording is short of the selection. Fail
+       * closed (the recording is discarded; nothing was authorized or sent), and the timeline learns where the clip really
+       * ends: when the start still leaves the handles' 0.2 s gap, the trim now ends there (the clip's own end) for the golfer
+       * to check; otherwise the golfer moves the handles.
+       */
+      const failEndedEarly = (endedAt: number) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (trimStart < endedAt - 0.2) {
+          setDuration(endedAt);
+          endPlacedRef.current = false;
+          setTrimEnd(endedAt);
+          reject(new Error(CLIP_ENDED_EARLY_MESSAGE));
+        } else {
+          // P19 review: too little (or nothing) of the clip after the start. The timeline learns the clip's end only from
+          // playback the page saw after the start; without that the end is unknown, and the golfer moves the handles.
+          if (Number.isFinite(endedAt) && endedAt > trimStart) setDuration(endedAt);
+          reject(new Error(CLIP_TRIM_INVALID_MESSAGE));
+        }
+      };
+
+      /** P19 review: playback is not within the selection (it restarted before the start, or the start lies past the clip's
+       *  real end) — fail closed; the golfer moves the handles. */
+      const failOutsideClip = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new Error(CLIP_TRIM_INVALID_MESSAGE));
+      };
+
       try {
         const aspect = video.videoWidth / video.videoHeight;
         let w = aspect < 1 ? Math.round(848 * aspect) : 848;
@@ -1154,6 +1220,7 @@ export default function AnalyzePage() {
         };
 
         const drawFrame = () => {
+          samplePlaying();
           if (video.paused || video.ended || video.currentTime > trimEnd) return;
           ctx.drawImage(video, 0, 0, w, h);
           raf = requestAnimationFrame(drawFrame);
@@ -1173,17 +1240,65 @@ export default function AnalyzePage() {
           if (settled) return;
           video.removeEventListener("seeked", onSeeked);
           seekedHandler = undefined;
+          // P19 review: the seek to the start landed at the media's end — the start lies past the clip's real end.
+          if (video.ended) { failOutsideClip(); return; }
           video.play().then(() => {
             // play() may still have been pending when the operation settled.
             if (settled) return;
             recorder.start(100);
             drawFrame();
+            /** The recording reached the selection's end: stop it (recorder.onstop then delivers the clip). */
+            const stopReached = () => {
+              reachedEnd = true;
+              if (check !== undefined) clearInterval(check);
+              video.pause();
+              if (recorder.state !== "inactive") recorder.stop();
+            };
             check = setInterval(() => {
-              if (video.currentTime >= trimEnd || video.ended) {
-                reachedEnd = true;
-                if (check !== undefined) clearInterval(check);
-                video.pause();
-                if (recorder.state !== "inactive") recorder.stop();
+              // P19: source-video time decides whether the recording reached the selected end. While the clip plays, its
+              // currentTime is sampled (lastPlayed) and an end is reached when playback gets there. Once the media has
+              // ended, how far it really went is the sampled time, or the reported currentTime when that plausibly continues
+              // it (P19 review: a browser may report the announced duration after a media end that came earlier). An end the
+              // golfer placed is reached when that is within END_TIMESTAMP_TOLERANCE_SECONDS of it (timestamp rounding);
+              // short of it the recording is never used. An untouched end is the clip's own end, reached when the media
+              // ends after the start; when that is earlier than the duration the page knew, the timeline and the recorded
+              // trim take the end the media really reached.
+              if (!video.ended) {
+                const t = video.currentTime;
+                if (t < trimStart - END_TIMESTAMP_TOLERANCE_SECONDS) {
+                  // playback restarted before the selected start (an element that had ended plays again from 0)
+                  if (check !== undefined) clearInterval(check);
+                  failOutsideClip();
+                  return;
+                }
+                samplePlaying();
+                if (t >= trimEnd) stopReached();
+                return;
+              }
+              if (check !== undefined) clearInterval(check);
+              const reported = video.currentTime;
+              // P19-A1: a reported end that repeats the announced duration is no evidence of how far the media went — a browser
+              // repeats it after a cut file's real end, and believing it would turn a short recording into a reached end. Only
+              // a reported end short of the announced duration that plausibly continues the sampled playback counts; otherwise
+              // the end is the last source time sampled while the clip played (at most one sampling step before the real end).
+              const announced = video.duration;
+              const repeatsAnnounced = Number.isFinite(announced) && reported >= announced - ANNOUNCED_REPEAT_SECONDS;
+              const credibleReport = !repeatsAnnounced && reported <= lastPlayed + PLAUSIBLE_CONTINUATION_SECONDS;
+              // to the millisecond: the end the timeline shows and the trim records
+              const endedAt = Math.round((credibleReport ? Math.max(reported, lastPlayed) : lastPlayed) * 1000) / 1000;
+              if (!Number.isFinite(endedAt)) { failOutsideClip(); return; }
+              if (explicitEnd) {
+                if (endedAt >= trimEnd - END_TIMESTAMP_TOLERANCE_SECONDS - SECONDS_EPSILON) stopReached();
+                else failEndedEarly(endedAt);
+              } else if (endedAt >= trimStart + 0.2) {
+                if (endedAt < trimEnd - END_TIMESTAMP_TOLERANCE_SECONDS - SECONDS_EPSILON) {
+                  preparedEndRef.current = endedAt;
+                  setDuration(endedAt);
+                  setTrimEnd(endedAt);
+                }
+                stopReached();
+              } else {
+                failEndedEarly(endedAt);
               }
             }, 50);
             timeout = setTimeout(() => {
@@ -1324,7 +1439,13 @@ export default function AnalyzePage() {
       // P18: the prepared clip is kept with the selection only once it is sent (step 1 below): a press that stops before
       // sending — a clip that cannot be prepared yet (A1: its duration is not known), a failed check below, a session or
       // club refusal — prepares it again next time; after a send, a repeat sends these bytes (always the whole selection).
+      const prepared = intent.blob === null;
       const blob = intent.blob ?? await getTrimmedBlob();
+      // P19 review: preparing this not-yet-sent clip found its own end (an untouched end) earlier than the duration the page
+      // knew: the recorded trim names the end the media really reached, as the timeline now does — the row matches the clip.
+      if (prepared && !intent.sent && intent.recordedTrim !== null && preparedEndRef.current !== null) {
+        intent.recordedTrim = { trimStart: intent.recordedTrim.trimStart, trimEnd: preparedEndRef.current };
+      }
       // The route sends at most MAX_ANALYSIS_VIDEO_BYTES to the AI and refuses
       // anything larger, so a clip that is still too large is not uploaded.
       if (blob.size < MIN_VIDEO_BYTES) throw new Error(EMPTY_VIDEO_MESSAGE);
