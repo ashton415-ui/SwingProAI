@@ -2245,6 +2245,1012 @@ describe("Analyze — a held error body: nothing navigates or changes after the 
   });
 });
 
+// ─── AG-WEB-READY-10-P18: one upload identity for an unchanged clip whose duration arrives late ──────────────────────
+//
+// The page accepts a selection before the clip's duration is known (its end is then 0). When the clip's metadata arrives
+// the page fills in the duration and the end; that is not the golfer's edit. A press after a lost answer must therefore
+// resolve the SAME selection to the same upload id, one stored clip and one saved video row, and send finalize exactly
+// what the first send recorded (V1 finalize refuses a repeat whose recorded trim differs: UPLOAD_CONFLICT). A deliberate
+// new trim, or another file, stays a new selection. The stand-in network below keeps what a local stack would: one Storage
+// object per object key (complete when every byte arrived) and one swing_videos row per upload id, compared on a repeat.
+// Review round (P18 r2): the end thumb at its furthest position is the clip's end. P18-A1: a clip that must be prepared
+// (re-encoded) in the browser is prepared only once its duration is known, always as the whole selected segment, so its
+// first send is the complete clip and a retry re-sends exactly that.
+
+describe("P18: an unchanged selection keeps one upload identity when its duration arrives after the first send", () => {
+  async function startRun(page: Mounted, turns = 80) {
+    press(runButton(page));
+    await settle(page, turns);
+  }
+  /** A press whose clip is re-encoded in the page: the fake clock runs the recording (50 ms steps) until the run settles. */
+  async function startRunWithClock(page: Mounted, maxMs = 30_000) {
+    press(runButton(page));
+    for (let t = 0; t < maxMs; t += 50) {
+      await vi.advanceTimersByTimeAsync(50);
+      await settle(page, 4);
+      if (!page.text().includes("COMPRESSING CLIP") && !page.text().includes("ANALYZING SWING") && runButtonOrResult(page)) break;
+    }
+    await settle(page, 80);
+  }
+  const runButtonOrResult = (page: Mounted) => runButton(page) !== null || page.text().includes("Analysis Complete");
+
+  /** The page's preview <video> as a stand-in: its metadata is released by the test; it can play (for a re-encode). */
+  function previewElement(mediaSeconds: number) {
+    const listeners = new Map<string, Set<() => void>>();
+    const fire = (type: string) => { for (const fn of Array.from(listeners.get(type) ?? [])) fn(); };
+    let time = 0;
+    let ticker: ReturnType<typeof setInterval> | undefined;
+    const element = {
+      readyState: 0, duration: Number.NaN, videoWidth: 0, videoHeight: 0, paused: true, ended: false, playbackRate: 1, muted: false,
+      /** playback cannot pass this time (a stalled decoder); Infinity: plays normally */
+      stallAt: Number.POSITIVE_INFINITY,
+      get currentTime() { return time; },
+      set currentTime(t: number) { time = t; element.ended = false; queueMicrotask(() => fire("seeked")); },
+      addEventListener: (type: string, fn: () => void) => { (listeners.get(type) ?? listeners.set(type, new Set()).get(type)!).add(fn); },
+      removeEventListener: (type: string, fn: () => void) => { listeners.get(type)?.delete(fn); },
+      play: () => {
+        element.paused = false;
+        ticker = setInterval(() => {
+          time = Math.min(mediaSeconds, element.stallAt, time + 0.05 * element.playbackRate);
+          if (time >= mediaSeconds) { element.ended = true; element.pause(); }
+        }, 50);
+        return Promise.resolve();
+      },
+      pause: () => { element.paused = true; if (ticker !== undefined) clearInterval(ticker); ticker = undefined; },
+    };
+    return { element, listeners, fire };
+  }
+  /**
+   * Selects `file` with the page's real metadata handler attached to a stand-in preview element whose metadata has not
+   * loaded. React attaches the element to the page's ref when it commits, before the page's effects run (and detaches it
+   * when the preview unmounts: detach()); this hook runtime runs effects in the same render, so the one effect keyed on the
+   * preview URL (the metadata handler) is re-run once the element is attached — exactly what React would have run.
+   */
+  function selectWithPendingMetadata(page: Mounted, file: File, mediaSeconds = 8) {
+    const input = findAll(page.nodes(), (n) => n.type === "input" && n.props.type === "file" && n.props.accept === "video/*")[0];
+    expect(input, "the file input is not rendered").toBeDefined();
+    (input.props.onChange as (e: unknown) => void)({ target: { files: [file], value: "" } });
+    page.render();
+    const { element, listeners, fire } = previewElement(mediaSeconds);
+    const preview = findAll(page.nodes(), (n) => n.type === "video" && n.ref !== null && typeof n.props.src === "string")[0];
+    const ref = preview.ref as { current: unknown };
+    expect(ref.current, "no element left attached from an earlier preview (React detaches it on unmount)").toBeNull();
+    ref.current = element;
+    const effects = (rt.slots as ({ effect?: boolean; deps?: unknown[] } | undefined)[])
+      .filter((s) => s?.effect === true && s.deps?.length === 1 && s.deps[0] === preview.props.src);
+    expect(effects, "exactly one effect is keyed on the preview URL (the metadata handler)").toHaveLength(1);
+    effects[0]!.deps = [Symbol("re-run")];
+    page.render();
+    expect(listeners.get("loadedmetadata")?.size, "the metadata handler listens on the preview element").toBe(1);
+    return {
+      /** the clip's metadata arrives: duration (seconds) and frame size, as the browser reports them */
+      metadataArrives(duration: number) {
+        Object.assign(element, { readyState: 1, duration, videoWidth: 1280, videoHeight: 720 });
+        fire("loadedmetadata");
+        page.render();
+      },
+      /** the browser refines the duration later (durationchange) */
+      durationChanges(duration: number) {
+        element.duration = duration;
+        fire("durationchange");
+        page.render();
+      },
+      /** the browser reports metadata without a finite duration (as for a live-recorded WebM) */
+      metadataWithoutDuration() {
+        Object.assign(element, { readyState: 1, duration: Number.POSITIVE_INFINITY, videoWidth: 1280, videoHeight: 720 });
+        fire("loadedmetadata");
+        page.render();
+      },
+      /** the browser cannot read the clip at all */
+      fails() {
+        fire("error");
+        page.render();
+      },
+      /** the preview unmounted (React sets the ref to null) */
+      detach() { ref.current = null; },
+      element,
+    };
+  }
+  /** The timeline's trim-start control, moved by the golfer to `seconds`. */
+  function dragTrimStart(page: Mounted, seconds: number) {
+    const sliders = findAll(page.nodes(), (n) => n.type === "input" && n.props.type === "range");
+    expect(sliders, "the trim controls are not rendered").toHaveLength(2);
+    (sliders[0].props.onChange as (e: unknown) => void)({ target: { value: String(seconds) } });
+    page.render();
+  }
+  /** The timeline's trim-end control (rendered once the duration is known), moved by the golfer to `seconds`. */
+  function dragTrimEnd(page: Mounted, seconds: number) {
+    const sliders = findAll(page.nodes(), (n) => n.type === "input" && n.props.type === "range");
+    expect(sliders, "the trim controls are not rendered").toHaveLength(2);
+    (sliders[1].props.onChange as (e: unknown) => void)({ target: { value: String(seconds) } });
+    page.render();
+  }
+  const timelineIdle = (page: Mounted) => page.text().includes("Timeline Scrubber Idle");
+
+  /**
+   * The browser's in-page re-encoding (canvas capture + MediaRecorder), as stand-ins: the recording's size grows with the
+   * seconds recorded (`baseBytes` + 5 kB a second), so a recording stopped at once is near-empty.
+   */
+  function installReencoder(element: () => { currentTime: number }, baseBytes: number) {
+    const recordings: { from: number; to: number; bytes: number }[] = [];
+    let starts = 0;
+    class Recorder {
+      state = "inactive";
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private from = 0;
+      start() { starts += 1; this.state = "recording"; this.from = element().currentTime; }
+      stop() {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        const to = element().currentTime;
+        const bytes = Math.round(baseBytes + Math.max(0, to - this.from) * 5000);
+        recordings.push({ from: this.from, to, bytes });
+        this.ondataavailable?.({ data: new Blob([new Uint8Array(bytes)], { type: "video/webm" }) });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal("MediaRecorder", Recorder);
+    // only what the re-encode needs; no cookie (session-publication's end-intent read then finds none, as before)
+    const docListeners = new Map<string, Set<() => void>>();
+    const doc = {
+      cookie: "",
+      visibilityState: "visible" as "visible" | "hidden",
+      getElementById: () => null,
+      createElement: () => ({ width: 0, height: 0, getContext: () => ({ drawImage: () => undefined }), captureStream: () => ({}) }),
+      addEventListener: (type: string, fn: () => void) => { (docListeners.get(type) ?? docListeners.set(type, new Set()).get(type)!).add(fn); },
+      removeEventListener: (type: string, fn: () => void) => { docListeners.get(type)?.delete(fn); },
+    };
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("requestAnimationFrame", () => 1);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    return {
+      recordings,
+      starts: () => starts,
+      /** the golfer leaves the page (another app, the phone locked): the page becomes hidden */
+      hidePage() { doc.visibilityState = "hidden"; for (const fn of Array.from(docListeners.get("visibilitychange") ?? [])) fn(); },
+      visibilityListeners: () => docListeners.get("visibilitychange")?.size ?? 0,
+    };
+  }
+
+  /** What the local stack would hold: Storage objects by key (bytes stored of the declared length) and swing_videos rows. */
+  let objects: Map<string, { url: string; length: number }>;
+  let rows: Map<string, { trimStart: number | null; trimEnd: number | null }>;
+  /** Faults: the first finalize answer is lost after the row is saved; or the only chunk's acknowledgement is lost after
+   *  Storage stored it, and the connection drops for the status read too (`dropping`). */
+  let fault: "finalize-answer" | "transfer-answer" | null = null;
+  let dropping = false;
+  const finalizeBodies = () => videoInserts().map((r) => JSON.parse(r.body!) as Record<string, unknown>);
+  /** The distinct upload ids the requests named, in order. */
+  const idsSeen = (requests: Sent[]) => Array.from(new Set(requests.map((r) => (JSON.parse(r.body!) as { uploadId: string }).uploadId)));
+  const storedObjects = () => Array.from(objects.values()).filter(({ url }) => {
+    const t = transfers.get(url);
+    return t !== undefined && t.offset === t.length;
+  });
+  const EXT: Record<string, string> = { "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm" };
+
+  function installStackNetwork() {
+    objects = new Map();
+    rows = new Map();
+    fault = null;
+    dropping = false;
+    healthyNetwork();
+    const healthy = answer;
+    answer = async (r, signal) => {
+      if (r.url === "/api/v1/uploads/authorize") {
+        // the object key of the clip's own type (the shared stand-in answers .mp4 only)
+        const res = await healthy(r, signal);
+        const body = (await res.json()) as { data: Record<string, unknown> };
+        const { mimeType } = JSON.parse(r.body ?? "{}") as { mimeType: string };
+        return json({ data: { ...body.data, objectPath: String(body.data.objectPath).replace(/\.mp4$/, `.${EXT[mimeType]}`) } });
+      }
+      if (r.url === TUS_ENDPOINT && r.method === "POST") {
+        const res = await healthy(r, signal);
+        objects.set(objectKeyOf(r), { url: res.headers.get("Location")!, length: Number(r.uploadLength) });
+        return res;
+      }
+      if (r.method === "PATCH" && fault === "transfer-answer") {
+        await healthy(r, signal); // stored …
+        fault = null;
+        throw new TypeError("Failed to fetch"); // … and the acknowledgement lost
+      }
+      if (r.method === "HEAD" && dropping) throw new TypeError("Failed to fetch"); // the connection is down
+      if (r.url === "/api/v1/uploads/finalize") {
+        const body = JSON.parse(r.body ?? "{}") as { uploadId: string; trimStart?: number; trimEnd?: number };
+        const prefix = `${ownerOfBearer(r.authorization)}/${body.uploadId}/source.`;
+        const stored = Array.from(objects.entries()).find(([key]) => key.startsWith(prefix))?.[1];
+        const t = stored ? transfers.get(stored.url) : undefined;
+        if (!t || t.offset < t.length) {
+          return json({ error: { code: "UPLOAD_NOT_FOUND_OR_NOT_READY", message: "The upload could not be found or is not ready." } }, 409);
+        }
+        const recorded = { trimStart: body.trimStart ?? null, trimEnd: body.trimEnd ?? null };
+        const existing = rows.get(body.uploadId);
+        // a repeat is success only for the row it would have written (lib/api/v1-upload-dto.ts isCanonicalFinalizedRow)
+        if (existing && ((recorded.trimStart !== null && existing.trimStart !== recorded.trimStart) || (recorded.trimEnd !== null && existing.trimEnd !== recorded.trimEnd))) {
+          return json({ error: { code: "UPLOAD_CONFLICT", message: "This upload has already been finalized differently." } }, 409);
+        }
+        if (!existing) rows.set(body.uploadId, recorded);
+        const res = await healthy(r, signal);
+        if (fault === "finalize-answer") {
+          fault = null;
+          throw new TypeError("Failed to fetch"); // saved, and the answer lost
+        }
+        return res;
+      }
+      return healthy(r, signal);
+    };
+  }
+
+  /** A first press whose answer is lost after Storage (and, for the finalize fault, the video row) kept the clip. */
+  async function firstPressLosesAnswer(page: Mounted, which: "finalize-answer" | "transfer-answer") {
+    sent = [];
+    fault = which;
+    dropping = which === "transfer-answer";
+    await startRun(page);
+    dropping = false;
+    expect(banner(page)).toContain(which === "finalize-answer" ? ANALYZE.uploadFailed : ANALYZE.uploadUnconfirmed);
+    expect(runButton(page), "the selection is kept for a retry").not.toBeNull();
+    expect(storedObjects()).toHaveLength(1);
+    expect(rows.size).toBe(which === "finalize-answer" ? 1 : 0);
+    return { first: sent };
+  }
+  const mp4 = () => new File([new Uint8Array(4096)], "swing.mp4", { type: "video/mp4" });
+
+  it.each([
+    ["a lost finalize answer", "finalize-answer" as const],
+    ["a lost transfer acknowledgement", "transfer-answer" as const],
+  ])("after %s, the clip's metadata arriving is not an edit: the retry uses the same upload id, one stored clip and one video row", async (_label, which) => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    const { first } = await firstPressLosesAnswer(page, which);
+    clip.metadataArrives(4.028); // the page now knows the duration and fills in the end of the untouched selection
+    sent = [];
+    await startRun(page);
+    const all = [...first, ...sent];
+    const ids = idsSeen(all.filter((r) => r.url === "/api/v1/uploads/authorize" || r.url === "/api/v1/uploads/finalize"));
+    expect(ids.length, "one selection, one upload id").toBe(1);
+    expect(all.filter((r) => r.url === TUS_ENDPOINT && r.method === "POST"), "one resumable upload created").toHaveLength(1);
+    expect(sent.filter((r) => r.url === "/api/v1/uploads/authorize"), "the retry asks for no second signature").toHaveLength(0);
+    expect(storedObjects(), "one stored clip").toHaveLength(1);
+    expect(rows.size, "one saved video row").toBe(1);
+    // the retry records exactly what the first send recorded (no trim for the untouched clip), so finalize answers the row
+    for (const body of finalizeBodies()) expect(body).toEqual({ uploadId: ids[0], mimeType: "video/mp4", originalFilename: "swing.mp4" });
+    expect(JSON.parse(doorway()[0].body!)).toMatchObject({ swingVideoId: ids[0] });
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("a duration the browser refines after the send (durationchange) is not an edit either: same id, the same finalize body, no conflict", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(4.0);
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    clip.durationChanges(4.028); // the page resets the untouched end to the refined duration
+    sent = [];
+    await startRun(page);
+    expect(idsSeen([...first, ...sent].filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    const bodies = finalizeBodies();
+    expect(bodies[0]).toEqual(JSON.parse(first.find((r) => r.url === "/api/v1/uploads/finalize")!.body!));
+    expect(bodies[0]).toMatchObject({ trimStart: 0, trimEnd: 4.0 }); // what the first send recorded
+    expect(rows.size).toBe(1);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("a trimmed selection whose finalize answer was lost keeps its id and re-sends its recorded trim", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(4.028);
+    dragTrimEnd(page, 3.95);
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    sent = [];
+    await startRun(page);
+    expect(idsSeen([...first, ...sent].filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    expect(finalizeBodies()).toEqual([JSON.parse(first.find((r) => r.url === "/api/v1/uploads/finalize")!.body!)]);
+    expect(finalizeBodies()[0]).toMatchObject({ trimStart: 0, trimEnd: 3.95 });
+    expect(uploadsSent()).toHaveLength(0);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("the end thumb moved and brought back to its furthest position (one 0.01 s step short of 4.028 s) is still the whole clip: same id", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    clip.metadataArrives(4.028);
+    dragTrimEnd(page, 3.5);
+    dragTrimEnd(page, 4.02); // the furthest value a 0.01 step reaches below 4.028
+    sent = [];
+    await startRun(page);
+    expect(idsSeen([...first, ...sent].filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    expect(uploadsSent()).toHaveLength(0);
+    expect(rows.size).toBe(1);
+  });
+
+  it("a deliberate new trim after the metadata arrived is a new selection: a new upload id, recorded with its trim", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    clip.metadataArrives(4.028);
+    dragTrimEnd(page, 3.95); // the golfer moves the end (within the fast path's 0.1 s: the clip bytes are the file itself)
+    sent = [];
+    await startRun(page);
+    const firstId = idsSeen(first.filter((r) => r.url === "/api/v1/uploads/finalize"))[0];
+    const secondId = idsSeen(videoInserts())[0];
+    expect(secondId).not.toBe(firstId);
+    expect(finalizeBodies()).toEqual([{ uploadId: secondId, mimeType: "video/mp4", originalFilename: "swing.mp4", trimStart: 0, trimEnd: 3.95 }]);
+    expect(uploadsSent(), "the new selection is uploaded under its own key").toHaveLength(1);
+    expect(objectKeyOf(uploadsSent()[0])).toBe(`${A.id}/${secondId}/source.mp4`);
+    expect(rows.size).toBe(2);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("another file chosen after the run is a new selection with a new upload id, sent before its own metadata arrives", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    clip.metadataArrives(4.028);
+    await startRun(page);
+    expect(page.text()).toContain("Analysis Complete");
+    const firstId = idsSeen(first.filter((r) => r.url === "/api/v1/uploads/finalize"))[0];
+    press(page.button("NEW VIDEO"));
+    page.render();
+    clip.detach(); // the preview unmounted
+    selectWithPendingMetadata(page, mp4()); // the same name and size, another file
+    expect(timelineIdle(page), "the new file's duration is not known yet").toBe(true);
+    sent = [];
+    await startRun(page);
+    const nextId = idsSeen(videoInserts())[0];
+    expect(nextId).not.toBe(firstId);
+    expect(finalizeBodies()).toEqual([{ uploadId: nextId, mimeType: "video/mp4", originalFilename: "swing.mp4" }]);
+    expect(uploadsSent()).toHaveLength(1);
+    expect(storedObjects()).toHaveLength(2);
+    expect(rows.size).toBe(2);
+  });
+
+  it("a clip whose metadata never loads stays usable: its retry is the same selection (unchanged behaviour)", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    selectWithPendingMetadata(page, mp4());
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    sent = [];
+    await startRun(page);
+    expect(idsSeen([...first, ...sent].filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    expect(uploadsSent()).toHaveLength(0);
+    expect(rows.size).toBe(1);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("the duration limit still applies once the duration is known: a 20 s clip is refused on the retry, and nothing is sent", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    await firstPressLosesAnswer(page, "finalize-answer");
+    clip.metadataArrives(20);
+    sent = [];
+    await startRun(page);
+    expect(sent).toEqual([]);
+    expect(banner(page)).toContain("Trim your segment to under 15s for best results.");
+  });
+
+  // ── P18-A1: a clip that must be prepared (converted) in the browser ──────────────────────────────────────────────────
+  // A clip of a type V1 does not take (here AVI) is converted in the page, from the selected start to the selected end. It
+  // is prepared only once the browser has reported the clip's duration: before that no recorder starts and nothing is
+  // authorized, transferred, finalized or analysed; the page says to wait (or choose another video) and keeps the
+  // selection. So the first send is always the complete selected clip, and a retry after a lost answer re-sends exactly it.
+  const avi = () => new File([new Uint8Array(4096)], "swing.avi", { type: "video/x-msvideo" });
+  const PENDING = "Your video is still loading, so it can't be prepared for analysis yet. Wait a moment, then tap Run Analyzer again — or choose another video.";
+  const UNREADABLE = "We couldn't read how long this video is, so it can't be prepared for analysis here. Choose another video — an MP4, MOV or WebM under 14 MB is sent as it is.";
+  const uploadTraffic = () => sent.filter((r) => r.url === "/api/v1/uploads/authorize" || r.url === "/api/v1/uploads/finalize"
+    || r.url === TUS_ENDPOINT || r.url.startsWith(`${TUS_ENDPOINT}/`) || r.url === "/api/v1/analyses" || r.url === "/api/analyze-swing");
+  const chooseAnother = (page: Mounted) => page.button("Choose another video");
+  const bodyOf = (r: Sent) => JSON.parse(r.body!) as Record<string, unknown>;
+
+  it.each([
+    ["the finalize answer (after the video row was saved)", "finalize-answer" as const],
+    ["the transfer acknowledgement (after Storage stored every byte)", "transfer-answer" as const],
+  ])("a clip that must be converted: nothing is recorded or sent while its duration is pending; once known, the whole clip is converted once, and after losing %s the retry keeps one upload id, one complete stored clip and one video row", async (_label, which) => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    sent = [];
+    await startRunWithClock(page);
+    await startRunWithClock(page); // pressed again while still pending
+    expect(banner(page)).toContain(PENDING);
+    expect(chooseAnother(page), "a way to choose another clip").not.toBeNull();
+    expect(runButton(page), "the selection is kept: Run can be pressed again").not.toBeNull();
+    expect(rec.starts(), "no recorder started").toBe(0);
+    expect(uploadTraffic(), "no authorization, transfer, finalize or analysis").toEqual([]);
+
+    clip.metadataArrives(8);
+    sent = [];
+    fault = which;
+    dropping = which === "transfer-answer";
+    await startRunWithClock(page);
+    dropping = false;
+    expect(banner(page)).toContain(which === "finalize-answer" ? ANALYZE.uploadFailed : ANALYZE.uploadUnconfirmed);
+    const first = sent;
+    sent = [];
+    await startRunWithClock(page);
+    const all = [...first, ...sent];
+
+    expect(rec.starts(), "the clip was converted once").toBe(1);
+    expect(rec.recordings).toEqual([{ from: 0, to: 8, bytes: 400 + 8 * 5000 }]); // the whole selected segment
+    expect(idsSeen(all.filter((r) => r.url === "/api/v1/uploads/authorize" || r.url === "/api/v1/uploads/finalize")), "one upload id").toHaveLength(1);
+    const creates = all.filter((r) => r.url === TUS_ENDPOINT && r.method === "POST");
+    expect(creates, "one resumable upload created").toHaveLength(1);
+    expect(Number(creates[0].uploadLength), "the upload is the complete conversion").toBe(400 + 8 * 5000);
+    expect(objectKeyOf(creates[0])).toMatch(new RegExp(`^${A.id}/[0-9a-f-]{36}/source\\.webm$`));
+    expect(storedObjects(), "one complete stored clip").toHaveLength(1);
+    expect(storedObjects()[0].length).toBe(400 + 8 * 5000);
+    expect(rows.size, "one saved video row").toBe(1);
+    expect(Array.from(rows.values())[0], "recorded as the whole clip").toEqual({ trimStart: 0, trimEnd: 8 });
+    const finals = all.filter((r) => r.url === "/api/v1/uploads/finalize").map(bodyOf);
+    expect(finals.length).toBe(which === "finalize-answer" ? 2 : 1);
+    for (const body of finals) expect(body).toEqual(finals[0]);
+    expect(finals[0]).toMatchObject({ mimeType: "video/webm", trimStart: 0, trimEnd: 8 });
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("the review's case: a clip that must be converted, Run pressed before its duration arrives (an early recording would be big enough to send), the first finalize answer lost — one recorder start, one upload id, one stored clip, one video row", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 1500); // a 0.1 s recording would be 2 kB: over the 1 KB minimum
+    const all: Sent[] = [];
+    fault = "finalize-answer"; // the first finalize answer, whichever press sends it, is lost after the row is saved
+    sent = [];
+    await startRunWithClock(page); // before the duration is known
+    expect.soft(banner(page)).toContain(PENDING);
+    expect.soft(rec.starts(), "nothing recorded before the duration is known").toBe(0);
+    all.push(...sent);
+    clip.metadataArrives(8);
+    for (let press = 0; press < 2 && runButton(page) !== null; press++) {
+      sent = [];
+      await startRunWithClock(page);
+      all.push(...sent);
+    }
+    const counts = {
+      recorderStarts: rec.starts(),
+      uploadIds: idsSeen(all.filter((r) => r.url === "/api/v1/uploads/authorize" || r.url === "/api/v1/uploads/finalize")).length,
+      resumableCreates: all.filter((r) => r.url === TUS_ENDPOINT && r.method === "POST").length,
+      storedClips: storedObjects().length,
+      videoRows: rows.size,
+    };
+    expect(counts).toEqual({ recorderStarts: 1, uploadIds: 1, resumableCreates: 1, storedClips: 1, videoRows: 1 });
+    expect(rec.recordings).toEqual([{ from: 0, to: 8, bytes: 1500 + 8 * 5000 }]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("a deliberate segment (1 s to 6 s) of a clip that must be converted: exactly that segment is converted and recorded, and its lost-answer retry keeps the same id", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    sent = [];
+    fault = "finalize-answer";
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(ANALYZE.uploadFailed);
+    const first = sent;
+    sent = [];
+    await startRunWithClock(page);
+    const all = [...first, ...sent];
+    expect(rec.starts()).toBe(1);
+    expect(rec.recordings[0].from).toBe(1);
+    expect(rec.recordings[0].to).toBeGreaterThanOrEqual(6);
+    expect(rec.recordings[0].to).toBeLessThan(6.1);
+    expect(idsSeen(all.filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    expect(Number(all.find((r) => r.url === TUS_ENDPOINT && r.method === "POST")!.uploadLength)).toBe(rec.recordings[0].bytes);
+    expect(Array.from(rows.values())).toEqual([{ trimStart: 1, trimEnd: 6 }]);
+    expect(storedObjects()).toHaveLength(1);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("metadata that never arrives: a clip that must be converted is never recorded or sent, however often Run is pressed; Choose another video returns to the picker", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => ({ currentTime: 0 }), 400);
+    sent = [];
+    for (let k = 0; k < 3; k++) await startRunWithClock(page);
+    expect(banner(page)).toContain(PENDING);
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+    press(chooseAnother(page));
+    page.render();
+    expect(findAll(page.nodes(), (n) => n.type === "input" && n.props.type === "file" && n.props.accept === "video/*")).not.toHaveLength(0);
+    expect(hasVideo(page), "the selection is cleared").toBe(false);
+    expect(banner(page)).not.toContain(PENDING);
+  });
+
+  it.each([
+    ["metadata without a finite duration (a live-recorded WebM)", "metadataWithoutDuration" as const],
+    ["a media error", "fails" as const],
+  ])("a clip that must be converted and whose duration cannot be read (%s) is never recorded or sent; the page says so and offers another clip", async (_label, how) => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip[how]();
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(UNREADABLE);
+    expect(chooseAnother(page)).not.toBeNull();
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+  });
+
+  it("a clip sent as it is never waits for its duration: an MP4 whose duration cannot be read is still uploaded and analysed (unchanged)", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.fails();
+    sent = [];
+    await startRun(page);
+    expect(uploadsSent()).toHaveLength(1);
+    expect(rows.size).toBe(1);
+    expect(finalizeBodies()).toEqual([{ uploadId: idsSeen(videoInserts())[0], mimeType: "video/mp4", originalFilename: "swing.mp4" }]);
+    expect(banner(page)).toBe("");
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  // ── P18-A1 review round ───────────────────────────────────────────────────────────────────────────────────────────
+  const big = () => new File([new Uint8Array(15 * 1_048_576)], "swing.mp4", { type: "video/mp4" }); // over the 14 MiB direct limit
+
+  it("an accepted-type clip over 14 MiB (it must be converted) with its metadata pending: nothing is recorded or sent", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, big());
+    const rec = installReencoder(() => clip.element, 400);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(PENDING);
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+  });
+
+  it("the waiting message goes once the duration arrives, and the next press converts the whole clip", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(PENDING);
+    clip.metadataArrives(8);
+    expect(banner(page), "the wait is over: the message is gone").not.toContain(PENDING);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toEqual([{ from: 0, to: 8, bytes: 400 + 8 * 5000 }]);
+    expect(uploadsSent()).toHaveLength(1);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("a recording stopped short (playback stalled; the stop time-out ends it) is never sent: the page reports it could not prepare the clip; once playback works the whole clip is converted and uploaded once", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    clip.element.stallAt = 3; // playback stops at 3 s of the 8 s selection
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(1);
+    expect(rec.recordings[0].to).toBeLessThan(8); // the recorder was stopped short …
+    expect(banner(page)).toContain("Your browser couldn't prepare this clip for analysis."); // … and that clip was not used
+    expect(uploadTraffic(), "the partial recording reached neither Storage nor analysis").toEqual([]);
+    clip.element.stallAt = Number.POSITIVE_INFINITY;
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings[1]).toEqual({ from: 0, to: 8, bytes: 400 + 8 * 5000 });
+    expect(uploadsSent()).toHaveLength(1);
+    expect(Number(uploadsSent()[0].uploadLength)).toBe(400 + 8 * 5000);
+    expect(rows.size).toBe(1);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("the page hidden during a conversion (the golfer left it): the recording is not used and nothing is sent; the listener is removed", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    sent = [];
+    press(runButton(page));
+    for (let t = 0; t < 1000; t += 50) { await vi.advanceTimersByTimeAsync(50); await settle(page, 4); }
+    expect(rec.starts(), "the conversion is running").toBe(1);
+    expect(rec.visibilityListeners()).toBe(1);
+    rec.hidePage();
+    for (let t = 0; t < 2000; t += 50) { await vi.advanceTimersByTimeAsync(50); await settle(page, 4); }
+    await settle(page, 80);
+    expect(banner(page)).toContain("Your browser couldn't prepare this clip for analysis.");
+    expect(uploadTraffic()).toEqual([]);
+    expect(rec.visibilityListeners(), "cleanup removed its listener").toBe(0);
+  });
+
+  it("a deliberate new trim after a converted clip was sent is a new selection: a new upload id and a new conversion of that segment", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    fault = "finalize-answer";
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(ANALYZE.uploadFailed);
+    const firstId = idsSeen(sent.filter((r) => r.url === "/api/v1/uploads/finalize"))[0];
+    dragTrimEnd(page, 6);
+    sent = [];
+    await startRunWithClock(page);
+    const secondId = idsSeen(videoInserts())[0];
+    expect(secondId).not.toBe(firstId);
+    expect(rec.starts()).toBe(2);
+    expect(rec.recordings[1].from).toBe(0);
+    expect(rec.recordings[1].to).toBeGreaterThanOrEqual(6);
+    expect(rec.recordings[1].to).toBeLessThan(6.1);
+    expect(finalizeBodies()[0]).toMatchObject({ uploadId: secondId, trimStart: 0, trimEnd: 6 });
+  });
+
+  it("a new clip after an unreadable one starts again as pending (its own timing), not as unreadable", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.fails();
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(UNREADABLE);
+    press(chooseAnother(page));
+    page.render();
+    clip.detach(); // the preview unmounted
+    selectWithPendingMetadata(page, avi());
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(PENDING);
+    expect(banner(page)).not.toContain(UNREADABLE);
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+  });
+
+  it("a clip first reported without a finite duration that later reports one (durationchange) is converted once, as the whole clip", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataWithoutDuration();
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(UNREADABLE);
+    clip.durationChanges(8);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.starts()).toBe(1);
+    expect(rec.recordings).toEqual([{ from: 0, to: 8, bytes: 400 + 8 * 5000 }]);
+    expect(uploadsSent()).toHaveLength(1);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("a known duration with a trim that no longer fits it (the browser revised the duration below the start) gets its own message, not 'still loading', and nothing is recorded", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 5);
+    clip.durationChanges(4); // the end follows the new duration; the start (5 s) is now past it
+    expect(drawnRegion(page), "P18-A2: nothing is drawn past the timeline").toEqual([100, 100]);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain("The trimmed part of this video no longer fits it. Move the trim handles, then tap Run Analyzer again.");
+    expect(banner(page)).not.toContain(PENDING);
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+  });
+
+  // ── P18-A2: an end the golfer placed stays where they placed it ──────────────────────────────────────────────────────
+  // An untouched end handle follows the clip's duration; an end the golfer moved inside the clip stays there when the
+  // browser reports or refines the duration again (before or after the first send). The timeline, the saved range and the
+  // upload identity all describe that same range.
+  const TRIM_NO_LONGER_FITS = "The trimmed part of this video no longer fits it. Move the trim handles, then tap Run Analyzer again.";
+  const END_MOVED = "This video is shorter than the end you chose, so your trim now ends where the video ends. Check the trim, then tap Run Analyzer again.";
+  /** The range the timeline shows (start–end), or null when it is not shown. */
+  const displayedRange = (page: Mounted) => {
+    const m = page.text().match(/(\d+\.\d{2})s(\d+\.\d{2})s Selected(\d+\.\d{2})s/);
+    return m ? `${m[1]}–${m[3]}` : null;
+  };
+  const rowRanges = () => Array.from(rows.values()).map((r) => `${r.trimStart}–${r.trimEnd}`);
+  /** The selected region drawn on the timeline, in percent of its width: [left, right]. */
+  const drawnRegion = (page: Mounted) => {
+    const region = findAll(page.nodes(), (n) => n.type === "div" && String(n.props.className ?? "").includes("bg-golf-green/10"))[0];
+    const style = (region?.props.style ?? {}) as { left?: string; width?: string };
+    const left = parseFloat(String(style.left));
+    return [left, left + parseFloat(String(style.width))].map((x) => Math.round(x * 100) / 100);
+  };
+
+  it.each([
+    ["the finalize answer (after the video row was saved)", "finalize-answer" as const],
+    ["the transfer acknowledgement (after Storage stored every byte)", "transfer-answer" as const],
+  ])("A2: a 1–6 s trim of a converted clip survives the browser refining the duration (8 → 8.028 s) after losing %s: the range stays 1–6, one conversion supplies the bytes, one upload id, one stored clip, one saved 1–6 row", async (_label, which) => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    expect(displayedRange(page)).toBe("1.00–6.00");
+    const all: Sent[] = [];
+    fault = which;
+    dropping = which === "transfer-answer";
+    sent = [];
+    await startRunWithClock(page);
+    dropping = false;
+    all.push(...sent);
+    expect.soft(banner(page)).toContain(which === "finalize-answer" ? ANALYZE.uploadFailed : ANALYZE.uploadUnconfirmed);
+    clip.durationChanges(8.028); // the browser refines the clip's duration after the first send
+    expect.soft(displayedRange(page), "the golfer's range is still the one shown").toBe("1.00–6.00");
+    for (let k = 0; k < 2 && runButton(page) !== null; k++) {
+      sent = [];
+      await startRunWithClock(page);
+      all.push(...sent);
+    }
+    const creates = all.filter((r) => r.url === TUS_ENDPOINT && r.method === "POST");
+    const counts = {
+      recorderStarts: rec.starts(),
+      uploadIds: idsSeen(all.filter((r) => r.url === "/api/v1/uploads/authorize" || r.url === "/api/v1/uploads/finalize")).length,
+      resumableCreates: creates.length,
+      storedClips: storedObjects().length,
+      savedRows: rowRanges(),
+    };
+    expect(counts).toEqual({ recorderStarts: 1, uploadIds: 1, resumableCreates: 1, storedClips: 1, savedRows: ["1–6"] });
+    expect(rec.recordings[0].from).toBe(1);
+    expect(rec.recordings[0].to).toBeGreaterThanOrEqual(6);
+    expect(rec.recordings[0].to).toBeLessThan(6.1);
+    expect(Number(creates[0].uploadLength), "the stored clip is that one conversion").toBe(rec.recordings[0].bytes);
+    for (const body of all.filter((r) => r.url === "/api/v1/uploads/finalize").map(bodyOf)) expect(body).toMatchObject({ trimStart: 1, trimEnd: 6 });
+    expect(displayedRange(page)).toBe("1.00–6.00");
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: an end the golfer set stays through refined metadata before the first send: the conversion and the saved row are 1–6", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    clip.durationChanges(8.028);
+    clip.durationChanges(8.028); // repeated
+    expect(displayedRange(page)).toBe("1.00–6.00");
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.recordings).toHaveLength(1);
+    expect(rec.recordings[0].to).toBeLessThan(6.1);
+    expect(rowRanges()).toEqual(["1–6"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: an untouched end follows the refined duration (a start-only trim records 1 s to the new end) — unchanged", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    clip.durationChanges(8.028);
+    expect(displayedRange(page)).toBe("1.00–8.03");
+    sent = [];
+    await startRunWithClock(page);
+    expect(rowRanges()).toEqual(["1–8.028"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: a refined duration that leaves an unsent explicit end past the clip records and sends nothing at that press: the trim now ends where the video ends and the golfer is asked to check it; the next press converts that range", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    expect(drawnRegion(page)).toEqual([12.5, 75]);
+    clip.durationChanges(5.5); // the end the golfer chose (6 s) is now past the clip
+    expect(displayedRange(page), "the placed end is not moved by the metadata itself").toBe("1.00–6.00");
+    expect(drawnRegion(page), "the selected region is drawn within the timeline").toEqual([18.18, 100]);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(END_MOVED);
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+    expect(displayedRange(page), "the trim now ends where the video ends").toBe("1.00–5.50");
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.starts()).toBe(1);
+    expect(rowRanges()).toEqual(["1–5.5"]);
+    expect(finalizeBodies()[0]).toMatchObject({ trimStart: 1, trimEnd: 5.5 });
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: the golfer can instead move the end handle inside the clip after that message; the clip is converted with the range they set", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    clip.durationChanges(5.5);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(END_MOVED);
+    dragTrimEnd(page, 5);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rec.starts()).toBe(1);
+    expect(rowRanges()).toEqual(["1–5"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: when the refined duration also leaves too little after the start (start 5.4 s, end placed at 6 s, clip now 5.5 s) the golfer is asked to move the handles; once the start fits, the end is set to the video's end and checked", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimEnd(page, 6);
+    dragTrimStart(page, 5.4);
+    clip.durationChanges(5.5);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(TRIM_NO_LONGER_FITS);
+    expect(displayedRange(page)).toBe("5.40–6.00");
+    dragTrimStart(page, 4);
+    sent = [];
+    await startRunWithClock(page);
+    expect(banner(page)).toContain(END_MOVED);
+    expect(displayedRange(page)).toBe("4.00–5.50");
+    expect(rec.starts()).toBe(0);
+    expect(uploadTraffic()).toEqual([]);
+    sent = [];
+    await startRunWithClock(page);
+    expect(rowRanges()).toEqual(["4–5.5"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: after the transfer started, an unchanged selection recovers with its original id, bytes and trim even when a refined duration leaves its end past the clip", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    fault = "finalize-answer";
+    sent = [];
+    await startRunWithClock(page);
+    const first = sent;
+    clip.durationChanges(5.5);
+    sent = [];
+    await startRunWithClock(page);
+    expect(idsSeen([...first, ...sent].filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    expect(rec.starts()).toBe(1);
+    expect(uploadsSent()).toHaveLength(0);
+    expect(rowRanges()).toEqual(["1–6"]);
+    expect(finalizeBodies()[0]).toMatchObject({ trimStart: 1, trimEnd: 6 });
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: a deliberate move of the end handle after the refinement is a new selection (new id, converted with the new range)", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, avi());
+    const rec = installReencoder(() => clip.element, 400);
+    clip.metadataArrives(8);
+    dragTrimStart(page, 1);
+    dragTrimEnd(page, 6);
+    fault = "finalize-answer";
+    sent = [];
+    await startRunWithClock(page);
+    const firstId = idsSeen(sent.filter((r) => r.url === "/api/v1/uploads/finalize"))[0];
+    clip.durationChanges(8.028);
+    dragTrimEnd(page, 7);
+    sent = [];
+    await startRunWithClock(page);
+    const secondId = idsSeen(videoInserts())[0];
+    expect(secondId).not.toBe(firstId);
+    expect(rec.starts()).toBe(2);
+    expect(finalizeBodies()[0]).toMatchObject({ uploadId: secondId, trimStart: 1, trimEnd: 7 });
+  });
+
+  it("A2: a directly sent clip with an explicit end (7.95 s, within the 0.1 s direct tolerance) keeps its id, end and finalize trim when the duration is refined after a lost answer", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(8);
+    dragTrimEnd(page, 7.95);
+    const { first } = await firstPressLosesAnswer(page, "finalize-answer");
+    clip.durationChanges(8.028);
+    expect(displayedRange(page)).toBe("0.00–7.95");
+    sent = [];
+    await startRun(page);
+    expect(idsSeen([...first, ...sent].filter((r) => r.url === "/api/v1/uploads/finalize"))).toHaveLength(1);
+    expect(uploadsSent()).toHaveLength(0);
+    expect(rowRanges()).toEqual(["0–7.95"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+
+  it("A2: an end handle brought back to its furthest position is the clip's end again: it follows a refined duration", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(4.028);
+    dragTrimEnd(page, 3.5);
+    dragTrimEnd(page, 4.02); // the furthest a 0.01 step reaches below 4.028
+    expect(displayedRange(page), "the furthest position is shown as the clip's end").toBe("0.00–4.03");
+    clip.durationChanges(4.05);
+    expect(displayedRange(page)).toBe("0.00–4.05");
+    sent = [];
+    await startRun(page);
+    expect(rowRanges()).toEqual(["0–4.05"]);
+  });
+
+  it("A2: a new clip's end is its own end again (an end placed on the previous clip does not carry over)", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(8);
+    dragTrimEnd(page, 7.95);
+    sent = [];
+    await startRun(page);
+    expect(page.text()).toContain("Analysis Complete");
+    press(page.button("NEW VIDEO"));
+    page.render();
+    clip.detach();
+    const next = selectWithPendingMetadata(page, mp4());
+    next.metadataArrives(6);
+    expect(displayedRange(page)).toBe("0.00–6.00");
+    next.durationChanges(6.03);
+    expect(displayedRange(page), "the new clip's end follows its duration").toBe("0.00–6.03");
+  });
+
+  it.each([
+    [8, 7.99, 8.028, "0.00–7.99"],
+    [4.028, 4.01, 4.05, "0.00–4.01"],
+  ])("A2: the furthest-position rule at its boundary: on a %s s clip an end placed at %s s stays where it was placed when the duration is refined to %s s", async (first, placed, refined, shown) => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(first);
+    dragTrimEnd(page, placed);
+    clip.durationChanges(refined);
+    expect(displayedRange(page)).toBe(shown);
+  });
+
+  it("A2: a directly sent clip whose placed end a refined duration leaves past the clip (7.95 s of a clip now 7.90 s) is not sent at that press; the golfer can move the handle inside it", async () => {
+    const { page } = await analyzeWithClubsFor(A);
+    installStackNetwork();
+    const clip = selectWithPendingMetadata(page, mp4());
+    clip.metadataArrives(8);
+    dragTrimEnd(page, 7.95);
+    clip.durationChanges(7.9);
+    sent = [];
+    await startRun(page);
+    expect(banner(page)).toContain(END_MOVED);
+    expect(uploadTraffic()).toEqual([]);
+    dragTrimEnd(page, 7.85); // inside the clip, still within the direct path's 0.1 s tolerance (the file is sent as it is)
+    sent = [];
+    await startRun(page);
+    expect(rowRanges()).toEqual(["0–7.85"]);
+    expect(page.text()).toContain("Analysis Complete");
+  });
+});
+
 // ─── Add Club ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const UNAVAILABLE_CATALOG: CatalogState = { status: "unavailable" }; // Custom / Other is the mode, as it is today

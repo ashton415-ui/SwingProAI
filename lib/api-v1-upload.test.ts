@@ -629,7 +629,19 @@ describe("frozen read-only dependencies", () => {
     // AG-WEB-READY-10-P4 (retargeted): the four application requests go through lib/protected-web-requests.ts: by
     // default the same requests as before (credentials "omit"); on the protected opt-in, the fixed same-origin web
     // endpoints with this origin's cookies and no redirect followed. The owner checks before each send are unchanged.
-    ["app/(dashboard)/analyze/page.tsx", "c900ba0a46db967f0b88789912191976d081ca26783efafee9710eb28c9ac550"],
+    // AG-WEB-READY-10-P18 (retargeted from c900ba0a…): the selection's identity is the clip span the golfer chose, so the
+    // clip's duration arriving after a send is not a new selection, and finalize re-sends the trim the selection recorded
+    // when its upload id was allocated. Upload contract, transfer, finalize route and owner checks are unchanged.
+    // AG-WEB-READY-10-P18-A1 (retargeted from 849ac7bc…): a clip that must be converted in the browser is recorded only once
+    // its duration is known (the whole selected segment); until then nothing is recorded or sent and the golfer can wait or
+    // choose another video; a recording that stops short of the selected end, or runs while the page is hidden, is not used.
+    // The direct-file path, limits, owner checks and signed transfer are unchanged.
+    // AG-WEB-READY-10-P18-A2 (retargeted from 3aab81c0…): an end the golfer placed stays where they placed it when the duration
+    // is refined (an untouched end follows it); the upload identity follows that choice; an unsent range a refined duration
+    // made impossible sends nothing at that press (a placed end past the clip is set to the video's end for the golfer to
+    // check; otherwise the golfer moves the handles); the timeline draws the selected region within the clip. Transfer,
+    // finalize route and owner checks unchanged.
+    ["app/(dashboard)/analyze/page.tsx", "43e534b0d17e4425e2ea8565a7a47188e9790c2b62106682e8ac2721c947b168"],
     // AG-WEB-READY-10-P4 (QA): the four requests' definition left the page, so it is pinned here too — the sender, the
     // web endpoints' boundary, the four web endpoints and the build-time opt-in in next.config.mjs.
     ["lib/protected-web-requests.ts", "61a4cf5265eb017745584e404c875c0cbcdf96ee613faca4bf2740b93b1fbd01"],

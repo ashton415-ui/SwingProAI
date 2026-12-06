@@ -303,11 +303,22 @@ const MAX_SEGMENT_SECONDS = 15;
 interface UploadIntent {
   readonly ownerId: string | null;
   readonly file: File;
-  readonly trimStart: number;
-  readonly trimEnd: number;
+  /** AG-WEB-READY-10-P18: the part of the clip the golfer selected (selectedSpan), not the trim numbers themselves. */
+  readonly span: string;
   readonly clubId: string | null;
   readonly uploadId: string;
-  /** The prepared clip, kept so a repeat sends the identical bytes. */
+  /**
+   * P18: the trim finalize records for this upload — what the selection held when it was first sent (none for a whole
+   * clip whose end was not known yet) — sent unchanged on every repeat, so V1 finalize answers the row the first send
+   * saved (it refuses a repeat whose recorded trim differs) instead of a trim the clip's metadata filled in later.
+   * P18-A1: until the selection is first sent it follows the selection (a press that sent nothing records nothing).
+   */
+  recordedTrim: { readonly trimStart: number; readonly trimEnd: number } | null;
+  /**
+   * The prepared clip, kept (from its first send on) so a repeat sends the identical bytes. P18-A1: it is always the whole
+   * selected clip — the file itself, or a recording of the selected start to end made only once the duration is known
+   * (getTrimmedBlob) — so a repeat never replaces it with a different one.
+   */
   blob: Blob | null;
   /** An upload of this selection was sent: a repeat asks finalize first whether the object is already stored. */
   sent: boolean;
@@ -315,12 +326,26 @@ interface UploadIntent {
   transfer: SignedTransfer | null;
 }
 
+/** The trim sliders' step (their `step` attribute below): the end thumb can stop up to one step short of the duration. */
+const TRIM_STEP_SECONDS = 0.01;
+
+/**
+ * P18: the part of the clip a selection names. P18-A2: whether its end is the clip's own end or a place the golfer chose
+ * decides it, not a comparison with the duration. An end the golfer has not placed (untouched, or brought back to the
+ * handle's furthest position) is "end": it follows the duration as the page learns or refines it (0 before then), so
+ * metadata arriving or changing after a send leaves the selection as it was. An end the golfer placed inside the clip is
+ * that exact time, and stays there when the duration is refined. Only the golfer moving a handle changes the selection.
+ */
+function selectedSpan(trimStart: number, trimEnd: number, endPlaced: boolean): string {
+  return `${trimStart}:${endPlaced ? trimEnd : "end"}`;
+}
+
 function sameSelection(
   intent: UploadIntent | null,
-  selection: Pick<UploadIntent, "ownerId" | "file" | "trimStart" | "trimEnd" | "clubId">,
+  selection: Pick<UploadIntent, "ownerId" | "file" | "span" | "clubId">,
 ): intent is UploadIntent {
   return intent !== null && intent.ownerId !== null && intent.ownerId === selection.ownerId && intent.file === selection.file
-    && intent.trimStart === selection.trimStart && intent.trimEnd === selection.trimEnd && intent.clubId === selection.clubId;
+    && intent.span === selection.span && intent.clubId === selection.clubId;
 }
 
 /** The V1 content type of a clip: its MIME base type, or (when a platform reports none) its name's extension; or null. */
@@ -567,6 +592,22 @@ const CAMERA_PUTTING_GUIDANCE =
 const PREPROCESSING_FAILED_MESSAGE =
   "Your browser couldn't prepare this clip for analysis. Try a shorter or smaller clip, or use another browser or device.";
 
+/** AG-WEB-READY-10-P18-A1. A clip that has to be prepared in the browser (re-encoded) is recorded from the selected start to
+ *  the selected end, so it needs the clip's duration first. While the browser is still reading it, nothing is prepared or
+ *  sent, and the golfer can wait and run again or choose another video; when the duration cannot be read at all, waiting
+ *  will not help, so the page says so. (A clip sent as it is never waits for its duration.) */
+const CLIP_TIMING_PENDING_MESSAGE =
+  "Your video is still loading, so it can't be prepared for analysis yet. Wait a moment, then tap Run Analyzer again — or choose another video.";
+const CLIP_TIMING_UNREADABLE_MESSAGE =
+  "We couldn't read how long this video is, so it can't be prepared for analysis here. Choose another video — an MP4, MOV or WebM under 14 MB is sent as it is.";
+/** P18-A1 review: the duration is known but the trimmed part no longer lies within it (the browser revised the duration). */
+const CLIP_TRIM_INVALID_MESSAGE =
+  "The trimmed part of this video no longer fits it. Move the trim handles, then tap Run Analyzer again.";
+/** P18-A2: the browser refined the duration below an end the golfer placed (the start still fits): the trim now ends where
+ *  the video ends, and the golfer checks it before anything is sent. */
+const CLIP_END_MOVED_MESSAGE =
+  "This video is shorter than the end you chose, so your trim now ends where the video ends. Check the trim, then tap Run Analyzer again.";
+
 /** A2. This page's own fixed messages: the only error text a failed analysis shows as it is. */
 const PAGE_MESSAGES: ReadonlySet<string> = new Set([
   SESSION_EXPIRED_MESSAGE,
@@ -581,6 +622,10 @@ const PAGE_MESSAGES: ReadonlySet<string> = new Set([
   UPLOAD_FAILED_MESSAGE,
   UPLOAD_UNCONFIRMED_MESSAGE,
   PREPROCESSING_FAILED_MESSAGE,
+  CLIP_TIMING_PENDING_MESSAGE,
+  CLIP_TIMING_UNREADABLE_MESSAGE,
+  CLIP_TRIM_INVALID_MESSAGE,
+  CLIP_END_MOVED_MESSAGE,
 ]);
 
 /** A3. The fixed copy for a request of this page that was not sent because its account could not be confirmed. */
@@ -622,10 +667,18 @@ export default function AnalyzePage() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [duration, setDuration] = useState(0);
+  // P18-A1: whether the selected clip's duration is known yet ("pending" until the browser reports it), or cannot be read
+  // (an error, or metadata without a finite duration, as a live-recorded WebM reports): which message a clip that must be
+  // prepared in the browser gets while it cannot be (CLIP_TIMING_*).
+  const [clipTiming, setClipTiming] = useState<"pending" | "known" | "unreadable">("pending");
   // P2: the current selection's stable upload identity (see UploadIntent)
   const uploadIntentRef = useRef<UploadIntent | null>(null);
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
+  // P18-A2: the golfer placed the end handle inside the clip (it then stays where they put it); false while the end is the
+  // clip's own end (untouched, or brought back to the handle's furthest position), which follows the duration. A ref, so
+  // the metadata handler (registered once per preview) reads the current value.
+  const endPlacedRef = useRef(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [videoAspect, setVideoAspect] = useState<number | null>(null);
 
@@ -919,15 +972,24 @@ export default function AnalyzePage() {
     const applyMeta = () => {
       if (video.duration && isFinite(video.duration)) {
         setDuration(video.duration);
-        setTrimEnd(video.duration);
+        // P18-A2: an end the golfer placed stays; the clip's own end follows the duration
+        if (!endPlacedRef.current) setTrimEnd(video.duration);
         setVideoAspect(video.videoWidth / video.videoHeight);
+        setClipTiming("known");
+        // P18-A1 review: the wait the golfer was asked for is over
+        setError((current) => (current === CLIP_TIMING_PENDING_MESSAGE ? null : current));
+      } else if (video.readyState >= 1) {
+        setClipTiming("unreadable"); // P18-A1: metadata arrived without a usable duration
       }
     };
+    // P18-A1: the browser could not read the clip at all
+    const onMediaError = () => setClipTiming("unreadable");
 
     const onTime = () => setCurrentTime(video.currentTime);
 
     video.addEventListener("loadedmetadata", applyMeta);
     video.addEventListener("durationchange", applyMeta);
+    video.addEventListener("error", onMediaError);
     video.addEventListener("timeupdate", onTime);
 
     // Blob URLs load instantly — metadata may already be available
@@ -936,6 +998,7 @@ export default function AnalyzePage() {
     return () => {
       video.removeEventListener("loadedmetadata", applyMeta);
       video.removeEventListener("durationchange", applyMeta);
+      video.removeEventListener("error", onMediaError);
       video.removeEventListener("timeupdate", onTime);
     };
   }, [previewUrl]);
@@ -961,7 +1024,8 @@ export default function AnalyzePage() {
     }
     setFile(f); setPreviewUrl(URL.createObjectURL(f));
     setResult(null); setError(null); setVideoAspect(null);
-    setTrimStart(0); setTrimEnd(0); setDuration(0);
+    setTrimStart(0); setTrimEnd(0); setDuration(0); setClipTiming("pending");
+    endPlacedRef.current = false; // P18-A2: a new clip's end is its own end
   }, []);
 
   // ── Browser-side trim + compress (Canvas + MediaRecorder) ──────────────────
@@ -980,6 +1044,18 @@ export default function AnalyzePage() {
       return file;
     }
 
+    // AG-WEB-READY-10-P18-A1: the recording below runs from the selected start to the selected end, so it starts only once
+    // the clip's duration is known and the bounds lie within it. Before that, nothing is recorded, authorized or sent (a
+    // partial recording must never reach Storage or analysis): the press ends with a message and the selection stays, so
+    // the golfer can run again once the video has loaded, or choose another (CLIP_TIMING_*).
+    if (!(Number.isFinite(duration) && duration > 0 && trimStart >= 0 && trimEnd > trimStart && trimEnd <= duration)) {
+      throw new Error(
+        clipTiming === "unreadable" ? CLIP_TIMING_UNREADABLE_MESSAGE
+          : clipTiming === "known" && Number.isFinite(duration) && duration > 0 ? CLIP_TRIM_INVALID_MESSAGE
+            : CLIP_TIMING_PENDING_MESSAGE,
+      );
+    }
+
     setIsTrimming(true);
 
     // Preprocessing IS required below. Every exit must either deliver the
@@ -994,6 +1070,11 @@ export default function AnalyzePage() {
       // seeked listener and the recorder, both of which are created below.
       let activeRecorder: MediaRecorder | undefined;
       let seekedHandler: (() => void) | undefined;
+      // P18-A1 review: the recording is the selection only if playback reached the selected end while it ran; a recording
+      // stopped short (the stop time-out below, playback stalled) or one made while the page was hidden (frames are not
+      // drawn then) is a partial clip and fails closed — it must never reach Storage or analysis.
+      let reachedEnd = false;
+      let hiddenHandler: (() => void) | undefined;
 
       const cleanup = () => {
         // 1. Drop the pending seeked listener FIRST, so the currentTime
@@ -1007,6 +1088,10 @@ export default function AnalyzePage() {
         if (watchdog !== undefined) clearTimeout(watchdog);
         if (check !== undefined) clearInterval(check);
         if (raf !== undefined) cancelAnimationFrame(raf);
+        if (hiddenHandler !== undefined) {
+          document.removeEventListener("visibilitychange", hiddenHandler);
+          hiddenHandler = undefined;
+        }
         // 3. Stop preprocessing playback.
         video.pause();
         // 4. Terminate a still-running recorder. `settled` is already true when
@@ -1064,7 +1149,7 @@ export default function AnalyzePage() {
         recorder.onerror = () => { fail(); };
 
         recorder.onstop = () => {
-          if (chunks.length === 0) { fail(); return; }
+          if (chunks.length === 0 || !reachedEnd) { fail(); return; }
           succeed(new Blob(chunks, { type: "video/webm" }));
         };
 
@@ -1081,6 +1166,8 @@ export default function AnalyzePage() {
         // Absolute backstop, strictly later than the normal stop timeout, so no
         // recorder path can leave this promise unsettled.
         watchdog = setTimeout(fail, ((trimEnd - trimStart) / 2.0) * 3000 + 15000);
+        hiddenHandler = () => { if (document.visibilityState === "hidden") fail(); };
+        document.addEventListener("visibilitychange", hiddenHandler);
 
         const onSeeked = () => {
           if (settled) return;
@@ -1093,6 +1180,7 @@ export default function AnalyzePage() {
             drawFrame();
             check = setInterval(() => {
               if (video.currentTime >= trimEnd || video.ended) {
+                reachedEnd = true;
                 if (check !== undefined) clearInterval(check);
                 video.pause();
                 if (recorder.state !== "inactive") recorder.stop();
@@ -1207,13 +1295,36 @@ export default function AnalyzePage() {
     let analysisStarted = false;
     try {
       // P2: the selection's stable upload identity, and its clip prepared once (a repeat sends the identical bytes).
-      const selection = { ownerId: ownerRef.current, file, trimStart, trimEnd, clubId: selectedClubId };
+      // P18: the selection is the span the golfer chose, so the clip's duration arriving after a send is not a new one.
+      const selection = { ownerId: ownerRef.current, file, span: selectedSpan(trimStart, trimEnd, endPlacedRef.current), clubId: selectedClubId };
       const intent: UploadIntent = sameSelection(uploadIntentRef.current, selection)
         ? uploadIntentRef.current
-        : { ...selection, uploadId: crypto.randomUUID(), blob: null, sent: false, transfer: null };
+        : {
+            ...selection,
+            recordedTrim: trimEnd > trimStart ? { trimStart, trimEnd } : null,
+            uploadId: crypto.randomUUID(), blob: null, sent: false, transfer: null,
+          };
       uploadIntentRef.current = intent;
+      // P18-A1: nothing of this selection was sent yet (e.g. a press that waited for the clip's duration): what it will
+      // record is the selection as it is now
+      if (!intent.sent) intent.recordedTrim = trimEnd > trimStart ? { trimStart, trimEnd } : null;
+      // P18-A2: nothing of it sent yet, and a refined duration left the range it names outside the clip (an end the golfer
+      // placed is now past it): nothing is prepared or sent at this press, and the golfer checks or adjusts the trim. The end
+      // handle cannot be pulled to the clip's end (it already sits there, so moving it changes nothing): when the start still
+      // fits (the handles' 0.2 s gap), the trim is set to end where the video ends; otherwise the golfer moves the handles.
+      // A selection already sent recovers as it was (its id, kept clip and recorded trim), whatever the duration says now.
+      if (!intent.sent && duration > 0 && !(trimStart >= 0 && trimEnd > trimStart && trimEnd <= duration)) {
+        if (endPlacedRef.current && trimEnd > duration && trimStart < duration - 0.2) {
+          endPlacedRef.current = false;
+          setTrimEnd(duration);
+          throw new Error(CLIP_END_MOVED_MESSAGE);
+        }
+        throw new Error(CLIP_TRIM_INVALID_MESSAGE);
+      }
+      // P18: the prepared clip is kept with the selection only once it is sent (step 1 below): a press that stops before
+      // sending — a clip that cannot be prepared yet (A1: its duration is not known), a failed check below, a session or
+      // club refusal — prepares it again next time; after a send, a repeat sends these bytes (always the whole selection).
       const blob = intent.blob ?? await getTrimmedBlob();
-      intent.blob = blob;
       // The route sends at most MAX_ANALYSIS_VIDEO_BYTES to the AI and refuses
       // anything larger, so a clip that is still too large is not uploaded.
       if (blob.size < MIN_VIDEO_BYTES) throw new Error(EMPTY_VIDEO_MESSAGE);
@@ -1295,6 +1406,7 @@ export default function AnalyzePage() {
       for (let pass = 0; ; pass++) {
         if (!skipUpload) {
           stopIfIdentityChanged();
+          intent.blob = blob; // P18: kept from its first send on (see above)
           intent.sent = true;
           const transferred = await transferSelection({
             intent,
@@ -1342,7 +1454,7 @@ export default function AnalyzePage() {
             uploadId: intent.uploadId,
             mimeType,
             originalFilename: safeFilename,
-            ...(trimEnd > trimStart ? { trimStart, trimEnd } : {}),
+            ...(intent.recordedTrim ?? {}), // P18: what this selection recorded when its id was allocated, on every repeat
           }),
         });
         const finalized = await finalizeRes.json().catch(() => null) as
@@ -2075,7 +2187,16 @@ export default function AnalyzePage() {
             className="px-4 pt-3 pb-3 bg-black scroll-mt-[calc(4.5rem+env(safe-area-inset-top))] scroll-mb-[calc(5rem+env(safe-area-inset-bottom))]">
             <div role="alert" className="bg-red-500/10 border border-red-500/40 p-4 rounded-xl flex items-start gap-3">
               <AlertCircle size={18} className="text-red-400 shrink-0 mt-0.5" />
-              <p className="text-sm text-white">{error}</p>
+              <div className="min-w-0">
+                <p className="text-sm text-white">{error}</p>
+                {/* P18-A1: a clip that cannot be prepared yet (or at all) can be swapped for another without reloading */}
+                {(error === CLIP_TIMING_PENDING_MESSAGE || error === CLIP_TIMING_UNREADABLE_MESSAGE) && (
+                  <button type="button" onClick={() => { setFile(null); setPreviewUrl(null); setResult(null); setError(null); }}
+                    className="mt-3 min-h-11 px-4 rounded-xl border border-white/15 text-xs font-bold text-white hover:bg-white/5">
+                    Choose another video
+                  </button>
+                )}
+              </div>
               <button onClick={() => setError(null)} aria-label="Dismiss message"
                 className="ml-auto -my-3 -mr-3 shrink-0 flex items-center justify-center min-w-11 min-h-11 text-gray-500 hover:text-white">
                 <X size={16} />
@@ -2094,21 +2215,32 @@ export default function AnalyzePage() {
                 <span>{trimEnd.toFixed(2)}s</span>
               </div>
               <div className="relative h-10 bg-gray-900 rounded-lg border border-white/5 flex items-center">
-                {/* Selected region */}
+                {/* Selected region — P18-A2: drawn within the clip; a range a refined duration left (partly) outside it is not
+                    drawn past the timeline (Run then asks the golfer to move the handles) */}
                 <div className="absolute h-full bg-golf-green/10 border-x-2 border-golf-green rounded-sm"
-                  style={{ left: `${(trimStart / duration) * 100}%`, width: `${((trimEnd - trimStart) / duration) * 100}%` }} />
+                  style={{ left: `${(Math.min(trimStart, duration) / duration) * 100}%`,
+                    width: `${(Math.max(0, Math.min(trimEnd, duration) - Math.min(trimStart, duration)) / duration) * 100}%` }} />
                 {/* Playhead */}
                 <div className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(255,255,255,0.8)] z-20 pointer-events-none"
                   style={{ left: `${(currentTime / duration) * 100}%` }} />
                 {/* Trim start slider */}
-                <input type="range" min={0} max={duration} step={0.01}
+                <input type="range" min={0} max={duration} step={TRIM_STEP_SECONDS}
                   value={trimStart} disabled={isAnalyzing || isTrimming}
                   onChange={(e) => { const v = parseFloat(e.target.value); if (v < trimEnd - 0.2) { setTrimStart(v); setTime(v); } }}
                   className="trim-slider absolute inset-0 w-full z-10" />
                 {/* Trim end slider */}
-                <input type="range" min={0} max={duration} step={0.01}
+                <input type="range" min={0} max={duration} step={TRIM_STEP_SECONDS}
                   value={trimEnd} disabled={isAnalyzing || isTrimming}
-                  onChange={(e) => { const v = parseFloat(e.target.value); if (v > trimStart + 0.2) { setTrimEnd(v); setTime(v); } }}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    if (v > trimStart + 0.2) {
+                      // P18-A2: at its furthest position (within one step of the duration) the handle is the clip's own end and
+                      // follows the duration; anywhere else it is where the golfer placed it
+                      const atEnd = v > duration - TRIM_STEP_SECONDS;
+                      endPlacedRef.current = !atEnd;
+                      setTrimEnd(atEnd ? duration : v); setTime(v);
+                    }
+                  }}
                   className="trim-slider absolute inset-0 w-full z-10" />
               </div>
             </>

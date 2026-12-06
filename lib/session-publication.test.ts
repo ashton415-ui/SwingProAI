@@ -1752,6 +1752,300 @@ describe("A2 review: the keeper's upkeep loop (startSessionUpkeep)", () => {
   });
 });
 
+// AG-WEB-READY-10-P18 — a recoverable failure of the keeper's early refresh. The keeper refreshes an already-bound
+// session once it is within 5 minutes of expiry, so a previous bundle's tab never finds it expiring (that tab refreshes a
+// numerically stored session by itself at <= 90 s left: its ticker at 3 ticks of 30 s, a read at < 90 s). A refresh
+// Auth did not complete (the SDK's retryable error: a 5xx, a 429, a timeout or a network failure) must not wait out the
+// half-lifetime spacing meant for a refresh that happened: the page follows up shortly — 15 s after the failed answer,
+// then 30 s after each further one — but only while the session is still ahead of that 90 s window; inside it the
+// spacing stands again and the page's own SDK upkeep takes over, as before. So a prompt recovery is used in time, and a
+// lasting failure of any kind costs a few bounded attempts per token, never a loop. Everything else is unchanged: the
+// spacing after a refresh (also under a device clock far ahead), one refresh at a time, visible pages only, the token
+// named so tabs coalesce, and a refusal (Auth ended the session) gets no follow-up.
+// each test runs up to 30 minutes of fake time (about 1-2 s of real time): a 20 s limit leaves headroom under load
+describe("P18: a recoverable keeper failure is followed up in time; sustained failure is bounded", { timeout: 20_000 }, () => {
+  const stored = (tab: Tab) => {
+    const st = tab.storage.readStoredSession();
+    if (st.kind !== "present") throw new Error("no session stored");
+    return st.envelope;
+  };
+  /** A previous bundle's tab refreshes on its own at <= 90 s before expiry (auth-js 2.107): the keeper must be done first. */
+  const OLD_TAB_LEAD_MS = 90 * SECOND;
+  const retryable = () => ({ name: "AuthRetryableFetchError", message: "synthetic outage", status: 503 });
+  /** A stand-in for the shared client's one keeper call, answering in turn; every call's time is recorded. */
+  function scriptedClient(answers: (n: number) => { error: unknown }) {
+    const at: number[] = [];
+    const refreshSession = vi.fn(async (_current: { refresh_token: string }) => {
+      at.push(Date.now());
+      return answers(at.length);
+    });
+    return { client: { auth: { refreshSession } }, at };
+  }
+  /** Wraps the REAL shared client so the keeper's calls are timed; the refresh itself goes through the real transport. */
+  function timedRealClient(tab: Tab) {
+    const real = tab.client();
+    const at: number[] = [];
+    return {
+      client: { auth: { refreshSession: (current: { refresh_token: string }) => { at.push(Date.now()); return real.auth.refreshSession(current); } } },
+      at,
+    };
+  }
+  const refreshes = () => env.auth.st.sent.filter((s) => s.kind === "refresh");
+
+  it("the review's case: a one-hour token, 299 s left, one temporary failure — the follow-up comes at the next check, well inside the old tab's window; then the spacing holds", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const t0 = ((stored(x).expiresAt as number) - 299) * 1000;
+    vi.setSystemTime(t0);
+    env.jar.doc.visibilityState = "visible";
+    // the first refresh is not completed by Auth; every later one is (this stand-in never changes the jar, so the token
+    // still looks due afterwards: only the spacing holds the keeper back — as under a device clock far ahead)
+    const { client, at } = scriptedClient((n) => ({ error: n === 1 ? retryable() : null }));
+    const stop = keeper.startSessionUpkeep(client);
+    const callsBy = async (seconds: number) => {
+      await advance(t0 + seconds * SECOND - Date.now());
+      return at.length;
+    };
+    expect(await callsBy(15)).toBe(2); // the review measured 1 here
+    expect(at[1] - t0).toBeLessThanOrEqual(15 * SECOND);
+    expect(at[1]).toBeLessThan((stored(x).expiresAt as number) * 1000 - OLD_TAB_LEAD_MS);
+    expect(await callsBy(210)).toBe(2);
+    expect(await callsBy(285)).toBe(2);
+    // the follow-up refreshed: the half-lifetime spacing (30 min) runs from it, as for any refresh
+    expect(await callsBy(15 + 1800 - 5)).toBe(2);
+    expect(await callsBy(15 + 1800 + 15)).toBe(3);
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("through the real shared client and Auth: a 503 outage that ends after 40 s is refreshed through before the old tab's window, with a bounded number of requests", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const expiry = (stored(x).expiresAt as number) * 1000;
+    const t0 = expiry - 299 * SECOND;
+    vi.setSystemTime(t0);
+    env.auth.st.refreshAnswer = () => (Date.now() < t0 + 40 * SECOND ? json(503, { msg: "synthetic outage" }) : null);
+    env.jar.doc.visibilityState = "visible";
+    const before = refreshes().length;
+    const { client, at } = timedRealClient(x);
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(expiry - OLD_TAB_LEAD_MS - t0 - SECOND); // up to just before the old tab would refresh
+    const sentNow = refreshes().slice(before);
+    const succeeded = sentNow.filter((s) => s.status === 200);
+    expect(succeeded, "one refresh succeeded").toHaveLength(1);
+    expect(succeeded[0].at).toBeLessThan(expiry - OLD_TAB_LEAD_MS);
+    expect(env.jar.who()).toBe("A");
+    expect(stored(x).refreshToken).toBe(env.auth.latest("A").refresh); // the jar holds the new session (A#2)
+    expect(env.auth.latest("A").label).toBe("A#2");
+    expect(sentNow.length, "the SDK's own retries in the first 8 s, then one request for the follow-up").toBeLessThanOrEqual(8);
+    expect(at.length).toBe(2);
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("a lasting 5xx outage: follow-ups only while the session is ahead of the old tab's window, then the spacing stands; after the first attempt's grace Auth never sees two requests within the client's 30 s cooldown", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const expiry = (stored(x).expiresAt as number) * 1000;
+    const t0 = expiry - 299 * SECOND;
+    vi.setSystemTime(t0);
+    env.auth.st.refreshAnswer = () => json(503, { msg: "synthetic outage" });
+    env.jar.doc.visibilityState = "visible";
+    const before = refreshes().length;
+    const { client, at } = timedRealClient(x);
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(30 * 60 * SECOND);
+    const sentNow = refreshes().slice(before);
+    // keeper calls: the first, then follow-ups only while more than 90 s were left; the waits grow; none afterwards
+    expect(at.length).toBeGreaterThanOrEqual(3);
+    expect(at.length).toBeLessThanOrEqual(6);
+    for (const t of at) expect(expiry - t).toBeGreaterThan(OLD_TAB_LEAD_MS);
+    const gaps = at.slice(1).map((t, i) => t - at[i]);
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(15 * SECOND);
+    expect(gaps[1]).toBeGreaterThan(gaps[0]);
+    // Auth: the SDK's own quick retries inside the first attempt's 8 s grace; after it, exactly one request per
+    // follow-up, never two within the client's 30 s cooldown
+    const grace = sentNow.filter((s) => s.at - t0 <= 8 * SECOND);
+    const later = sentNow.filter((s) => s.at - t0 > 8 * SECOND);
+    const seq = [grace[grace.length - 1], ...later];
+    const laterGaps = seq.slice(1).map((s, i) => s.at - seq[i].at);
+    expect(grace.length).toBeLessThanOrEqual(6);
+    expect(later.length).toBe(at.length - 1);
+    expect(Math.min(...laterGaps)).toBeGreaterThanOrEqual(30 * SECOND);
+    expect(env.jar.who()).toBe("A"); // kept, never removed by the outage
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("a lasting outage of answers slower than the transport's 6 s limit (no cooldown follows a timeout): the follow-ups are bounded the same way — a few rounds of the SDK's retries, none inside the old tab's window", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const expiry = (stored(x).expiresAt as number) * 1000;
+    const t0 = expiry - 299 * SECOND;
+    vi.setSystemTime(t0);
+    // every refresh request is sent and never answered: the transport gives up on it after 6 s (a rejected fetch)
+    const hung: number[] = [];
+    const standIn = env.auth.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/auth/v1/token" && url.searchParams.get("grant_type") === "refresh_token") {
+        hung.push(Date.now());
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" })));
+        });
+      }
+      return standIn(input, init);
+    });
+    env.jar.doc.visibilityState = "visible";
+    const { client, at } = timedRealClient(x);
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(30 * 60 * SECOND);
+    expect(at.length).toBeGreaterThanOrEqual(2);
+    expect(at.length).toBeLessThanOrEqual(5);
+    for (const t of at) expect(expiry - t).toBeGreaterThan(OLD_TAB_LEAD_MS);
+    expect(hung.length).toBeLessThanOrEqual(5 * at.length); // each round: the SDK's own retries within its 30 s
+    expect(hung.every((t) => expiry - t > 60 * SECOND)).toBe(true); // nothing from the keeper near or after expiry
+    expect(env.jar.who()).toBe("A");
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("a page hidden after a failure makes no follow-up while hidden; visible again ahead of the old tab's window it follows up at the next check; visible again only inside that window, it leaves the session to the SDK", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    vi.setSystemTime(((stored(x).expiresAt as number) - 299) * 1000);
+    env.jar.doc.visibilityState = "visible";
+    const { client, at } = scriptedClient(() => ({ error: retryable() }));
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(5 * SECOND);
+    expect(at.length).toBe(1);
+    env.jar.doc.visibilityState = "hidden";
+    await advance(60 * SECOND);
+    expect(at.length).toBe(1);
+    env.jar.doc.visibilityState = "visible";
+    await advance(16 * SECOND);
+    expect(at.length).toBe(2);
+    env.jar.doc.visibilityState = "hidden";
+    await advance(4 * 60 * SECOND); // the session is now past the old tab's window (and expired)
+    env.jar.doc.visibilityState = "visible";
+    await advance(60 * SECOND);
+    expect(at.length).toBe(2); // the spacing stands; the page's own SDK upkeep is unchanged
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("a call that rejects (an error thrown inside the SDK call) is followed up like a retryable one, and is bounded the same way", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const expiry = (stored(x).expiresAt as number) * 1000;
+    vi.setSystemTime(expiry - 299 * SECOND);
+    env.jar.doc.visibilityState = "visible";
+    const at: number[] = [];
+    const client = { auth: { refreshSession: vi.fn(async () => { at.push(Date.now()); throw new Error("synthetic failure inside the call"); }) } };
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(30 * 60 * SECOND);
+    expect(at.length).toBeGreaterThanOrEqual(2);
+    expect(at.length).toBeLessThanOrEqual(8); // 15 s, then 30 s apart, only while more than 90 s were left
+    for (const t of at) expect(expiry - t).toBeGreaterThan(OLD_TAB_LEAD_MS);
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("a session this browser cannot verify (written outside the contract) gets bounded follow-ups that never reach Auth and change nothing", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    // a previous bundle's tab writes C whole (its own storage; no lock, no record, no binding change)
+    const cAnswer = await env.auth.fetch(`${SUPABASE}/auth/v1/token?grant_type=password`, { method: "POST", body: JSON.stringify({ email: GOLFERS.C.email, password: PASSWORD }) });
+    env.jar.store.set(KEY, encodeURIComponent(JSON.stringify(await cAnswer.json())));
+    const expiry = (stored(x).expiresAt as number) * 1000;
+    vi.setSystemTime(expiry - 299 * SECOND);
+    env.jar.doc.visibilityState = "visible";
+    const refreshesBefore = env.auth.count("refresh");
+    const writesBefore = env.jar.writes.length;
+    const { client, at } = timedRealClient(x);
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(10 * 60 * SECOND);
+    expect(at.length).toBeGreaterThanOrEqual(1);
+    expect(at.length).toBeLessThanOrEqual(8);
+    for (const t of at) expect(expiry - t).toBeGreaterThan(OLD_TAB_LEAD_MS);
+    expect(env.auth.count("refresh")).toBe(refreshesBefore); // nothing sent for a session this tab cannot verify
+    expect(env.jar.writes.length).toBe(writesBefore);
+    expect(env.jar.who()).toBe("C"); // not continued, not removed
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("after a failure another tab renews the session: the keeper makes no follow-up for the old token, and nothing more is due", async () => {
+    const x = await openTab("X");
+    const y = await openTab("Y");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const t0 = ((stored(x).expiresAt as number) - 299) * 1000;
+    vi.setSystemTime(t0);
+    env.auth.st.refreshAnswer = () => (Date.now() < t0 + 20 * SECOND ? json(503, { msg: "synthetic outage" }) : null);
+    env.jar.doc.visibilityState = "visible";
+    const { client, at } = timedRealClient(x);
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(30 * SECOND); // X's first attempt has failed; its follow-up is not due yet
+    expect(at.length).toBe(1);
+    const renewed = await drive(y.client().auth.refreshSession({ refresh_token: stored(y).refreshToken }));
+    expect(renewed.error).toBeNull();
+    expect(env.auth.latest("A").label).toBe("A#2");
+    const before = refreshes().length;
+    await advance(4 * 60 * SECOND);
+    expect(at.length).toBe(1); // the jar's session is far from expiry: no follow-up for the old token, nothing due
+    expect(refreshes().length).toBe(before);
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("a refusal (Auth answered that the session cannot be refreshed) is not a recoverable failure: the spacing stands, nothing is retried early", async () => {
+    const x = await openTab("X");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    vi.setSystemTime(((stored(x).expiresAt as number) - 299) * 1000);
+    env.jar.doc.visibilityState = "visible";
+    const { client, at } = scriptedClient(() => ({ error: { name: "AuthApiError", message: "synthetic refusal", status: 400, code: "refresh_token_not_found" } }));
+    const stop = keeper.startSessionUpkeep(client);
+    await advance(29 * 60 * SECOND);
+    expect(at.length).toBe(1);
+    stop();
+    env.jar.doc.visibilityState = "hidden";
+  });
+
+  it("two current tabs through one outage: after Auth recovers, ONE refresh request renews the session; the other tab is answered from the jar", async () => {
+    const x = await openTab("X");
+    const y = await openTab("Y");
+    await signedIn("A", x);
+    const keeper = await import("@/components/navigation/SessionKeeper");
+    const expiry = (stored(x).expiresAt as number) * 1000;
+    const t0 = expiry - 299 * SECOND;
+    vi.setSystemTime(t0);
+    const recoverAt = t0 + 40 * SECOND;
+    env.auth.st.refreshAnswer = () => (Date.now() < recoverAt ? json(503, { msg: "synthetic outage" }) : null);
+    env.jar.doc.visibilityState = "visible";
+    const stopX = keeper.startSessionUpkeep(x.client());
+    const stopY = keeper.startSessionUpkeep(y.client());
+    await advance(expiry - OLD_TAB_LEAD_MS - t0 - SECOND);
+    const afterRecovery = refreshes().filter((s) => s.at >= recoverAt);
+    expect(afterRecovery.map((s) => s.status)).toEqual([200]);
+    expect(env.auth.latest("A").label).toBe("A#2");
+    expect(stored(x).refreshToken).toBe(env.auth.latest("A").refresh);
+    expect(stored(y).refreshToken).toBe(env.auth.latest("A").refresh);
+    expect(env.jar.who()).toBe("A");
+    stopX();
+    stopY();
+    env.jar.doc.visibilityState = "hidden";
+  });
+});
+
 describe("A2 review: End Session edge states, anonymous requests and malformed intents", () => {
   const lineageOf = (sid: string) => createHash("sha256").update(`swingproai-session-lineage:${sid}`).digest("hex");
 

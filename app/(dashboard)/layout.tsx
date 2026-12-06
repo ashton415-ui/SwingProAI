@@ -18,6 +18,16 @@ import { CHECKOUT_AVAILABLE } from "@/lib/billing/checkout-availability";
 
 export const dynamic = "force-dynamic";
 
+// AG-WEB-READY-10-P18: a name value that shows nothing — empty, whitespace, or only characters that are never drawn
+// (Unicode default-ignorable and format characters such as zero-width spaces and joiners, and the fillers drawn as empty
+// space), as lib/coach-roster.ts treats a shown name. Constructor form: the TypeScript target predates regex-literal flags.
+const NOTHING_SHOWN = new RegExp("^[\\s\\p{Default_Ignorable_Code_Point}\\p{Cf}\\u115f\\u1160\\u2800\\u3164\\uffa0]*$", "u");
+
+/** A verified name value as the account label shows it: trimmed, or "" when it would show nothing. */
+function accountLabelText(value: unknown): string {
+  return typeof value !== "string" || NOTHING_SHOWN.test(value) ? "" : value.trim();
+}
+
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession();
   if (!session) redirect("/login");
@@ -49,7 +59,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
     "bg-white/5 border-white/10 text-gray-500";
 
   const roleBadgeLabel = role === "admin" ? "Admin" : role === "coach" ? tierLabel[tier] : tierLabel[tier];
-  const displayName = profile?.display_name ?? profile?.full_name ?? user.email;
+  // P18: the account label is the first NONBLANK verified value — the profile's display name, then its full name, then
+  // the verified session's email — so a blank display name never hides a valid full name or email (the phone header
+  // drops a blank label, and the sidebar showed an empty line). Nothing at all: "" (the header then shows the badge only).
+  const displayName = [profile?.display_name, profile?.full_name, user.email].map(accountLabelText).find((label) => label !== "") ?? "";
   // ENT-1D: no "Upgrade Plan" call to action while new memberships are paused;
   // Plan & Billing stays, and the plans page explains the pause.
   const showUpgradeCallout = CHECKOUT_AVAILABLE && shouldShowUpgradeCallout(role, isActive);

@@ -121,8 +121,8 @@ describe("[guard] 08-P1 static contract of the final source", () => {
 
   it("[guard] session, auth, Goals and layout bytes the order keeps unchanged are byte-identical to HEAD f9c03896", () => {
     const pinned: Record<string, string> = {
-      "components/navigation/SessionKeeper.tsx": "8316294d440ccea0e36852371e56592ac418558860c4ca3e6dad981b702c2ea8",
-      "app/(dashboard)/layout.tsx": "86dd3138c75547b64f0caa4c3f36cce8512b5e77a1add72216aa629bbd30ee48",
+      "components/navigation/SessionKeeper.tsx": "e47b2f1d082c6943ddec7207caf9d562b6b7e84c12b78f72cb5a2d4910c8d42d", // AG-WEB-READY-10-P18 bytes (from 8316294d…): the keeper follows up a recoverable refresh failure instead of waiting out the spacing
+      "app/(dashboard)/layout.tsx": "44ab5fb5c157bf0d1e92845e7734db89f58dd9bcff34ea7f4a243f66c8c0c952", // AG-WEB-READY-10-P18 bytes (from 86dd3138…): the account label is the first nonblank of display name, full name, verified email
       "app/(dashboard)/goals/GoalsForm.tsx": "62e86409eacb8e3307062bf53d2e6f71350bbc804fc8a12a511ceff851c9e35c",
       "app/(dashboard)/goals/actions.ts": "ee8df27856a4a06717bde7dfc4204155f19a9409c90620fca94915ddb0af1349",
       "app/(dashboard)/goals/plan/page.tsx": "42d707ee0dbbefe27da81699f6851b38b093a015c874feae466aa604705a6680",
