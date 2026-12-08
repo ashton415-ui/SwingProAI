@@ -241,6 +241,49 @@ export const ENT1D_SWING_VIDEO_SOURCE_GUARD_FILENAME =
   "20261027120100_ent1d_swing_video_source_guard.sql";
 
 /**
+ * AG-WEB-READY-10-P2 (M1): durable full-swing analysis admission and jobs. New roles analysis_jobs_owner and
+ * analysis_worker; tables analysis_jobs, analysis_admission_control and analysis_spend_ledger; admission, read, worker
+ * and operator functions; a job-claim trigger on swing_analysis that is inert until a job exists. Additive: the
+ * control row defaults to the synchronous mode with every switch off, so no build changes behaviour.
+ */
+export const ANALYSIS_JOBS_P2_FILENAME =
+  "20261127120000_analysis_jobs.sql";
+
+/**
+ * AG-WEB-READY-10-P7: a trusted search path (`pg_catalog, pg_temp`) on the 24 functions owned by analysis_jobs_owner and
+ * the two ENT-1D helpers that run inside them. Settings only; M1 is unchanged. (Registered by AG-WEB-READY-10-P8: P7
+ * shipped the file without this entry, which made every closed-world inventory check fail.)
+ */
+export const ANALYSIS_JOBS_SEARCH_PATH_P7_FILENAME =
+  "20261129120000_analysis_jobs_search_path.sql";
+
+/**
+ * AG-WEB-READY-10-P8: a trusted search path (`pg_catalog, pg_temp`) on the signup trigger function handle_new_user(), the
+ * coach-link RPC link_student_to_coach(text) and the two invite-code helpers. Settings only; bodies, owners, grants and
+ * trigger bindings are unchanged.
+ */
+export const SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME =
+  "20261130120000_signup_coach_link_search_path.sql";
+
+/**
+ * AG-WEB-READY-10-P13: the one authorized lesson write. public.create_coach_lesson_plan(uuid, uuid, text, text), SECURITY
+ * DEFINER with the trusted search path: a signed-in coach creates one lesson plan for a golfer who has an ACTIVE accepted
+ * invite (coach_student_relationships), one lesson per draft id. EXECUTE for authenticated only. No table, policy or table
+ * grant changes: SEC-COACH1's direct-write closure stays in force.
+ */
+export const COACH_LESSON_PLAN_CREATE_P13_FILENAME =
+  "20261201120000_coach_lesson_plan_create.sql";
+
+/**
+ * Full-swing media binding: public.swing_videos.storage_version records the Supabase Storage version of the finalized object
+ * (a BEFORE INSERT OR UPDATE trigger binds the visible version and keeps it immutable); analysis_jobs_owner gains column
+ * SELECT(storage_version) only; acquire_analysis_job is replaced in place (owner, ACL and settings kept) to hand the bound
+ * version to the worker. Existing rows stay unbound.
+ */
+export const FULL_SWING_MEDIA_BINDING_FILENAME =
+  "20261206221500_full_swing_media_binding.sql";
+
+/**
  * Every approved checked-in migration filename, in timestamp order.
  * This is the closed-world set: anything on disk that is not listed here is a
  * failure, and anything listed here that is missing from disk is a failure.
@@ -276,6 +319,11 @@ export const APPROVED_MIGRATIONS: string[] = [
   ENT1D_ANALYSIS_RESULT_PRIVILEGES_FILENAME,
   ENT1D_EXECUTION_CLAIM_GUARD_FILENAME,
   ENT1D_SWING_VIDEO_SOURCE_GUARD_FILENAME,
+  ANALYSIS_JOBS_P2_FILENAME,
+  ANALYSIS_JOBS_SEARCH_PATH_P7_FILENAME,
+  SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME,
+  COACH_LESSON_PLAN_CREATE_P13_FILENAME,
+  FULL_SWING_MEDIA_BINDING_FILENAME,
 ];
 
 /** The exact number of approved checked-in migrations. */

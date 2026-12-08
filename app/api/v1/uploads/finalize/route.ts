@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { isStorageVersion } from "@/lib/swing-video-source";
 import { resolveRouteAuth } from "@/utils/supabase/server";
 import {
   resolveRequestId,
@@ -71,6 +72,8 @@ const STORAGE_NOT_FOUND_STATUS = 404;
 const STORAGE_WRAPPED_NOT_FOUND_STATUS = 400;
 const STORAGE_NOT_FOUND_STATUS_CODE = "404";
 
+// Storage object-info reads must see the current generation on every request.
+export const fetchCache = "force-no-store";
 export async function POST(request: Request): Promise<Response> {
   const requestId = resolveRequestId(await headers());
 
@@ -167,12 +170,18 @@ export async function POST(request: Request): Promise<Response> {
       return v1Error("UPLOAD_METADATA_INVALID", METADATA_INVALID_MESSAGE, requestId, 409);
     }
 
+    if (!isStorageVersion(stored.version)) {
+      return v1Error("UPLOAD_NOT_FOUND_OR_NOT_READY", NOT_READY_MESSAGE, requestId, 409);
+    }
     const expected = {
+      storageVersion: stored.version,
       uploadId: parsed.uploadId,
       userId: auth.userId,
       objectPath,
       fileSize: metadata.size,
       contentType: metadata.contentType,
+      // AG-WEB-READY-10-P2: the web clip metadata, compared on a repeat only when this request carried it.
+      ...(parsed.metadata ? { metadata: parsed.metadata } : {}),
     };
 
     // Owner-scoped lookup. RLS already restricts this to the caller's own rows;
@@ -213,7 +222,8 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    // Exactly seven columns. Everything omitted — created_at, trim_start,
+    // Store the version read from Storage. The insert trigger cross-checks it.
+    // Everything omitted — created_at, trim_start,
     // analysis_mode, launch_monitor_attached, priority — carries a database
     // default, which is what keeps entitlement routing out of this route
     // entirely rather than merely unused.
@@ -222,9 +232,18 @@ export async function POST(request: Request): Promise<Response> {
       user_id: auth.userId,
       storage_path: objectPath,
       video_url: objectPath,
+      storage_version: stored.version,
       file_size: metadata.size,
       mime_type: metadata.contentType,
       status: UPLOAD_FINALIZED_STATUS,
+      // AG-WEB-READY-10-P2 (optional): what the web page records about the chosen clip; never part of the object's
+      // identity, size or type, which stay server-derived.
+      ...(parsed.metadata
+        ? {
+            original_filename: parsed.metadata.originalFilename,
+            ...(parsed.metadata.trimStart !== null ? { trim_start: parsed.metadata.trimStart, trim_end: parsed.metadata.trimEnd } : {}),
+          }
+        : {}),
     });
 
     if (!inserted.error) {
@@ -240,7 +259,11 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    // Anything other than a unique violation is an infrastructure failure. The
+    if (inserted.error.code === "PVM01") {
+      return v1Error("UPLOAD_CONFLICT", CONFLICT_MESSAGE, requestId, 409);
+    }
+
+    // Other than a unique violation, the remaining failures are infrastructure failures. The
     // uploaded object is deliberately left untouched: it is the golfer's
     // successful upload and the anchor a retry depends on. Deleting it here —
     // as the legacy route does — would turn a transient database problem into

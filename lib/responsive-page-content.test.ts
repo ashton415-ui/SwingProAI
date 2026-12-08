@@ -15,8 +15,9 @@ function readSource(relativePath: string): string {
 // Independently transcribed — not read from any page file or shared
 // constant — so a regression in the actual pages is caught here rather
 // than only self-confirmed against its own source.
+// AG-WEB-READY-10-P13: /coach/golfers no longer renders a table (its roster is a wrapping list, asserted separately below), so
+// it left this table set.
 const TABLE_PAGES: { route: string; file: string; minWidth: string; hasEmptyState: boolean; emptyStateText: string }[] = [
-  { route: "/coach/golfers", file: "app/(dashboard)/coach/golfers/page.tsx", minWidth: "min-w-[640px]", hasEmptyState: true, emptyStateText: "No active golfers yet" },
   { route: "/admin/users", file: "app/(dashboard)/admin/users/page.tsx", minWidth: "min-w-[760px]", hasEmptyState: false, emptyStateText: "" },
   { route: "/admin/coaches", file: "app/(dashboard)/admin/coaches/page.tsx", minWidth: "min-w-[680px]", hasEmptyState: true, emptyStateText: "No coaches yet" },
   { route: "/admin/swings", file: "app/(dashboard)/admin/swings/page.tsx", minWidth: "min-w-[760px]", hasEmptyState: true, emptyStateText: "No videos yet" },
@@ -143,6 +144,32 @@ describe("responsive page content — table scroll wrappers", () => {
     const source = readSource(file);
     expect(source, `${file}: unexpected overflow-x-hidden`).not.toContain("overflow-x-hidden");
     expect(source, `${file}: unexpected w-screen`).not.toContain("w-screen");
+  });
+});
+
+// AG-WEB-READY-10-P13: the coach roster is a list whose rows wrap at phone widths (no wide table to scroll), with a 44px
+// "New lesson" action and honest empty and unreadable states.
+describe("responsive page content — coach roster list", () => {
+  const file = "app/(dashboard)/coach/golfers/page.tsx";
+  it("renders no table and no fixed minimum width", () => {
+    const source = readSource(file);
+    expect(source).not.toContain("<table");
+    expect(source).not.toMatch(/min-w-\[\d+px\]/);
+    expect(source).not.toContain("overflow-x-hidden");
+    expect(source).not.toContain("w-screen");
+  });
+  it("lists golfers in a labelled list whose rows wrap", () => {
+    const source = readSource(file);
+    expect(source).toContain('<ul aria-label="Golfers"');
+    expect(source).toMatch(/<li key=\{e\.golferId\} className="flex flex-wrap /);
+  });
+  it("gives the row action a 44px minimum target", () => {
+    expect(readSource(file)).toMatch(/const ACTION =\s*"inline-flex[^"]*min-h-11 min-w-11/);
+  });
+  it("keeps an empty state and a separate unreadable state", () => {
+    const source = readSource(file);
+    expect(source).toContain("ROSTER_COPY.emptyRoster");
+    expect(source).toContain("ROSTER_COPY.rosterUnreadable");
   });
 });
 
@@ -1074,19 +1101,19 @@ describe("AnalyzePage — submission ordering is unchanged", () => {
     const block = isolateStartAnalysisSource(readSource(ANALYZE_PAGE_FILE));
 
     const blobIdx = block.indexOf("await getTrimmedBlob()");
-    const uploadIdx = block.indexOf(".upload(");
-    const videosIdx = block.indexOf('.from("swing_videos")');
+    const uploadIdx = block.indexOf("await transferSelection("); // A1: the V1 signed transfer
+    const videosIdx = block.indexOf('sendAppRequest("finalize"');
     // Analysis request authority closure: the pending analysis row is created by
     // the trusted server doorway, which occupies the old browser insert's step.
-    const analysisIdx = block.indexOf('fetch("/api/v1/analyses"');
-    const apiIdx = block.indexOf('fetch("/api/analyze-swing"');
+    const analysisIdx = block.indexOf('sendAppRequest("analyses"');
+    const apiIdx = block.indexOf('sendAppRequest("analyze"');
 
     for (const [label, idx] of [
       ["await getTrimmedBlob()", blobIdx],
-      [".upload(", uploadIdx],
-      ['.from("swing_videos")', videosIdx],
-      ['fetch("/api/v1/analyses"', analysisIdx],
-      ['fetch("/api/analyze-swing"', apiIdx],
+      ["await transferSelection(", uploadIdx],
+      ['sendAppRequest("finalize"', videosIdx],
+      ['sendAppRequest("analyses"', analysisIdx],
+      ['sendAppRequest("analyze"', apiIdx],
     ] as [string, number][]) {
       expect(idx, `${ANALYZE_PAGE_FILE}: startAnalysis is missing "${label}"`).toBeGreaterThanOrEqual(0);
     }

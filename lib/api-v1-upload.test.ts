@@ -10,6 +10,13 @@ import {
   UPLOAD_CHUNK_SIZE,
   UPLOAD_EXPIRES_IN_SECONDS,
   buildResumableEndpoint,
+  buildUploadAuthorizationDto,
+  LOCAL_LOOPBACK_UPLOAD_ENDPOINT_ENV,
+  TUS_RESUMABLE_VERSION,
+  buildTusUploadMetadata,
+  localLoopbackUploadEndpointAllowed,
+  parseSignedUploadGrant,
+  resolveTusUploadUrl,
   buildUploadObjectPath,
   isUuidV4,
   isValidDeclaredSize,
@@ -578,7 +585,12 @@ describe("D1 source contract", () => {
 
 describe("frozen read-only dependencies", () => {
   const FROZEN: Array<[string, string]> = [
-    ["utils/supabase/server.ts", "43e341460fa254d92bcd041774c6b085ab99931c9dc4cf631d6959d9c921fe74"],
+    // AG-WEB-READY-03-R1 + A1 (reviewed, retargeted): only the cookie path changed — the raw Cookie header with the
+    // shared strict layout reader, and the binding cookie. The Bearer ingress is pinned separately below to the bytes of
+    // the previously frozen verifier (43e341460fa254d92bcd041774c6b085ab99931c9dc4cf631d6959d9c921fe74).
+    // AG-WEB-READY-03-R1-A4 review (reviewed, retargeted): the outage classification reads Auth's own 5xx and a 429 as an
+    // outage (verification_unavailable), never as a refused credential; nothing else in the file changed.
+    ["utils/supabase/server.ts", "e75f81bf7faefbabfd949283d3ad559c990ddf6ac30b7292400e6210a39897c7"],
     // PI-1A: Practice Intelligence entitlement and effective /me capability.
     // ENT-1C: paid analysis capabilities and mode reported with subscription status.
     ["lib/api/me-dto.ts", "b643a03f289feea8bb7639b840bd52b60c6a4d81020c243e846d37bb70faa48e"],
@@ -596,7 +608,61 @@ describe("frozen read-only dependencies", () => {
     // ENT-1D local acceptance: keyboard-reachable file inputs (sr-only) and a 44px upsell link.
     // ENT-1D D1 and golfer experience: video file checks, recovery copy, honest plan/upgrade copy, Enter opens the chooser.
     // S6-R1: an unscored full-swing result shows "Not scored" with its basis, never 0; no grade colour; assessment label.
-    ["app/(dashboard)/analyze/page.tsx", "a484db0ed003dd74b44d2a8c33e1efcabeabc8d80cbed6ab5d3e88a953ea740c"],
+    // AG-WEB-READY-03-R1-A2: session reads classified (refused, failed, signed out) with fixed copy and retry; the clubs
+    // load bounded and re-confirmed; an identity change stops a run before its next step; only fixed messages shown.
+    // The upload, Storage, swing_videos and /api/v1/analyses request authority is unchanged.
+    // A2 review: a result arriving after the sign-in changed (or after leaving) is not shown; the run's session
+    // read is bounded; a session whose End Session is pending is not used; one persistent live region per panel.
+    // AG-WEB-READY-03-R1-A3: the page belongs to the account its dashboard layout was rendered for; its data requests
+    // carry that account's confirmed token (owner-bound client), the /api/v1/analyses request its confirmed Bearer, and
+    // the analysis call is sent through the cookie-session sender; a late error body is acted on only while current.
+    // AG-WEB-READY-03-R1-A4 (C1): the analysis call carries the page's account's Bearer, confirmed just before it is sent,
+    // with no cookie (the route verifies the Bearer itself); A3's cookie-session sender and its preflight are retired.
+    // AG-WEB-READY-10-P2 (reviewed, retargeted): one stable upload id per clip selection, the Storage upload to the V1
+    // key and V1 finalize (with the clip's display name and trim), the admission declaration, and 202 -> the report.
+    // AG-WEB-READY-10-P2-A1 (retargeted): the first transfer uses the V1 authorize answer and its scoped signed transport
+    // (resumable, path-scoped signature), resumed from the server's offset for a repeat; finalize decides a stored key.
+    // AG-WEB-READY-10-P3 (retargeted): a resume position counts only when Storage states it explicitly (an absent,
+    // empty or malformed Upload-Offset is no position); an unknown position keeps the transfer and sends nothing more.
+    // AG-WEB-READY-10-P3-A1 (retargeted): a generic 400/401/403 status answer keeps the transfer (only 404/410 or the
+    // signature's known expiry replace it); a 204 status answer is read like a 200.
+    // AG-WEB-READY-10-P4 (retargeted): the four application requests go through lib/protected-web-requests.ts: by
+    // default the same requests as before (credentials "omit"); on the protected opt-in, the fixed same-origin web
+    // endpoints with this origin's cookies and no redirect followed. The owner checks before each send are unchanged.
+    // AG-WEB-READY-10-P18 (retargeted from c900ba0a…): the selection's identity is the clip span the golfer chose, so the
+    // clip's duration arriving after a send is not a new selection, and finalize re-sends the trim the selection recorded
+    // when its upload id was allocated. Upload contract, transfer, finalize route and owner checks are unchanged.
+    // AG-WEB-READY-10-P18-A1 (retargeted from 849ac7bc…): a clip that must be converted in the browser is recorded only once
+    // its duration is known (the whole selected segment); until then nothing is recorded or sent and the golfer can wait or
+    // choose another video; a recording that stops short of the selected end, or runs while the page is hidden, is not used.
+    // The direct-file path, limits, owner checks and signed transfer are unchanged.
+    // AG-WEB-READY-10-P18-A2 (retargeted from 3aab81c0…): an end the golfer placed stays where they placed it when the duration
+    // is refined (an untouched end follows it); the upload identity follows that choice; an unsent range a refined duration
+    // made impossible sends nothing at that press (a placed end past the clip is set to the video's end for the golfer to
+    // check; otherwise the golfer moves the handles); the timeline draws the selected region within the clip. Transfer,
+    // finalize route and owner checks unchanged.
+    // AG-WEB-READY-10-P19 (retargeted from 43e534b0…): a clip converted in the page counts as recorded only when the source time
+    // the page saw while it played reached an end the golfer placed (within 0.1 s: timestamp rounding; a currentTime read after
+    // the media ended is believed only as a plausible continuation, since a browser may report the announced duration there); short
+    // of it the recording is discarded and nothing is sent, and the trim then ends where the video ends. An untouched end
+    // completes when the media ends after the start, and the recorded trim names the end it really reached. Transfer,
+    // finalize route and owner checks unchanged.
+    // AG-WEB-READY-10-P19-A1 (retargeted from 526c2914…): a currentTime read after the media ended that repeats the announced
+    // duration is no evidence of how far the media went; the end is then the last source time sampled while the clip played.
+    ["app/(dashboard)/analyze/page.tsx", "29c5ccbd337ed662140e7945ed0361007d4b12c2863b300b408106816999baa2"],
+    // AG-WEB-READY-10-P4 (QA): the four requests' definition left the page, so it is pinned here too — the sender, the
+    // web endpoints' boundary, the four web endpoints and the build-time opt-in in next.config.mjs.
+    ["lib/protected-web-requests.ts", "61a4cf5265eb017745584e404c875c0cbcdf96ee613faca4bf2740b93b1fbd01"],
+    ["lib/api/protected-web-boundary.ts", "e009748b7e75590637817fde8320664785dc1e9111644fbb72e57a4e6c507012"],
+    ["app/api/web/uploads/authorize/route.ts", "e6d1c75e1d259c46a52ef55bf01ce2c6b09b4991ba0e422d079495430131211c"],
+    // Full-swing media binding (retargeted from 1f2c284d… and 2529b071…): each web endpoint adds only
+    // `export const fetchCache = "force-no-store"`, restating its underlying handler's new segment setting (Storage object-info
+    // reads must see the current generation); lib/protected-web-requests.test.ts compares the two files' settings. The
+    // requireBearerHeader boundary and the handler each endpoint delegates to are unchanged.
+    ["app/api/web/uploads/finalize/route.ts", "85cd954b92a33fcbd70771cc714151fdd074ff1d0c4c45fbed7b53cab612bfcd"],
+    ["app/api/web/analyses/route.ts", "67c867129d8bf94633c562065c4c75f0f269e5afe5358b25cbf37685c76aef7d"],
+    ["app/api/web/analyze-swing/route.ts", "29de278106dc8d88a23b755304eeae9680eeccac58ba191fd32032e4eef111ab"],
+    ["next.config.mjs", "d3b186ccf45b964e98067535bf5021cc2464e1e291e592b658a868607677190b"],
     ["app/(dashboard)/analyze/SwingUploader.tsx", "745dab9ed8261b0b24d1ba7055f27026d57afdf1663cdcd55cb36a0539b8fdf5"],
     // ENT-1D video sources: video_url records the canonical key, never a public URL.
     // ENT-1D video sources: canonical file name before upload (video_url already records the key).
@@ -614,5 +680,160 @@ describe("frozen read-only dependencies", () => {
       .update(readFileSync(path.join(repoRoot, relativePath)))
       .digest("hex");
     expect(actual).toBe(expected);
+  });
+
+  // A1 (AG-WEB-READY-03-R1-A1): the whole-file receipt of utils/supabase/server.ts above was retargeted after review.
+  // The native Bearer ingress this suite depends on — the supabase-js import, the project URL and anon key helpers, client
+  // construction, outage classification, token verification, Authorization parsing and route ingress (widened after
+  // review) — must still be exactly the previously frozen verifier's bytes.
+  // A4 review (security finding 1): the outage classification now also reads Auth's own 5xx and a 429 as an outage
+  // (verification_unavailable), never as a refused credential; every other byte of the ingress region is unchanged.
+  it("the Bearer ingress of utils/supabase/server.ts is byte-identical to the previously frozen verifier (A1)", async () => {
+    const text = readFileSync(path.join(repoRoot, "utils/supabase/server.ts"), "utf8").replace(/\r\n/g, "\n");
+    const importLine = 'import { createClient as createSupabaseClient } from "@supabase/supabase-js";';
+    expect(text.startsWith(`${importLine}\n`)).toBe(true);
+    const region = [importLine, ...[
+      "function supabaseUrl(",
+      "function supabaseAnonKey(",
+      "function clientForToken(",
+      "function isVerificationInfrastructureFailure(",
+      "async function verifyAccessToken(",
+      "function parseAuthorizationHeader(",
+      "export async function resolveRouteAuth(",
+    ].map((signature) => {
+      const start = text.indexOf(signature);
+      const end = text.indexOf("\n}\n", start);
+      expect([start >= 0, end > start, text.indexOf(signature, start + 1)]).toEqual([true, true, -1]);
+      return text.slice(start, end + 3);
+    })].join("\n");
+    expect((await import("node:crypto")).createHash("sha256").update(region).digest("hex")).toBe("2aefc9b2952b1dcc829087be5b6b07696a1b3f4ee19a62711d84d157fadcc3dd");
+  });
+});
+
+
+// ─── AG-WEB-READY-10-P2-A1: the local loopback seam and the signed transfer helpers ──────────────────────────────
+
+describe("A1: the local loopback seam leaves production endpoint selection unchanged", () => {
+  it("without the opt-in nothing changes: a loopback project URL has no endpoint and a hosted one keeps its own", () => {
+    expect(buildResumableEndpoint("http://127.0.0.1:54321")).toBeNull();
+    expect(buildResumableEndpoint(TEST_SUPABASE_URL)).toBe(EXPECTED_ENDPOINT);
+    expect(buildResumableEndpoint(TEST_SUPABASE_URL, { allowLoopback: false })).toBe(EXPECTED_ENDPOINT);
+  });
+
+  it("with the opt-in, only an exact loopback project URL maps to its own loopback endpoint; a hosted URL is unchanged", () => {
+    expect(buildResumableEndpoint("http://127.0.0.1:54321", { allowLoopback: true })).toBe("http://127.0.0.1:54321/storage/v1/upload/resumable/sign");
+    expect(buildResumableEndpoint("http://127.0.0.1:54321/", { allowLoopback: true })).toBe("http://127.0.0.1:54321/storage/v1/upload/resumable/sign");
+    expect(buildResumableEndpoint(TEST_SUPABASE_URL, { allowLoopback: true })).toBe(EXPECTED_ENDPOINT);
+    for (const notLoopback of [
+      "http://localhost:54321", "https://127.0.0.1:54321", "http://127.0.0.1", "http://127.0.0.2:54321", "http://127.0.0.1:54321/x",
+      "http://u:p@127.0.0.1:54321", "http://127.0.0.1:54321?x=1", "http://[::1]:54321", "http://127.0.0.1.nip.io:54321", "https://example.com",
+    ]) {
+      expect(buildResumableEndpoint(notLoopback, { allowLoopback: true }), notLoopback).toBeNull();
+    }
+  });
+
+  it("the opt-in is exactly \"1\" in the server's environment", () => {
+    expect(LOCAL_LOOPBACK_UPLOAD_ENDPOINT_ENV).toBe("SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT");
+    expect(localLoopbackUploadEndpointAllowed({ SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT: "1" })).toBe(true);
+    for (const v of [undefined, "", "0", "true", "yes", " 1", "1 "]) {
+      expect(localLoopbackUploadEndpointAllowed({ SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT: v }), String(v)).toBe(false);
+    }
+  });
+
+  it("the route: a loopback project answers 500 without the opt-in and its own endpoint with it; authentication, the key and signing are unchanged", async () => {
+    const before = process.env.SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT;
+    try {
+      process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:54321";
+      delete process.env.SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT;
+      let client = makeFakeClient(OK_SIGNED);
+      setAuthenticated(client);
+      expect((await authorizePOST(post(validBody()))).status).toBe(500);
+      expect(client.calls).toHaveLength(0);
+      process.env.SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT = "1";
+      client = makeFakeClient(OK_SIGNED);
+      setAuthenticated(client);
+      const response = await authorizePOST(post(validBody()));
+      expect(response.status).toBe(200);
+      const data = (await bodyOf(response) as { data: Record<string, unknown> }).data;
+      expect(data.endpoint).toBe("http://127.0.0.1:54321/storage/v1/upload/resumable/sign");
+      expect(data.objectPath).toBe(`${CALLER_ID}/${UPLOAD_ID}/source.mp4`);
+      expect(client.calls).toHaveLength(2); // the caller's own Storage client: from(bucket), then the path-scoped signing
+      expect(client.calls[0]).toEqual(["from", "swing-videos"]);
+      setUnauthenticated("absent");
+      expect((await authorizePOST(post(validBody()))).status).toBe(401);
+      process.env.NEXT_PUBLIC_SUPABASE_URL = TEST_SUPABASE_URL;
+      setAuthenticated(makeFakeClient(OK_SIGNED));
+      const hosted = (await bodyOf(await authorizePOST(post(validBody()))) as { data: Record<string, unknown> }).data;
+      expect(hosted.endpoint).toBe(EXPECTED_ENDPOINT); // the opt-in never redirects a hosted project
+    } finally {
+      if (before === undefined) delete process.env.SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT;
+      else process.env.SWINGPROAI_LOCAL_LOOPBACK_UPLOAD_ENDPOINT = before;
+      process.env.NEXT_PUBLIC_SUPABASE_URL = TEST_SUPABASE_URL;
+    }
+  });
+});
+
+describe("A1: the signed transfer helpers", () => {
+  const objectPath = `${CALLER_ID}/${UPLOAD_ID}/source.mp4`;
+  const grant = buildUploadAuthorizationDto({ uploadId: UPLOAD_ID, objectPath, endpoint: EXPECTED_ENDPOINT, signature: "sig", contentType: "video/mp4" });
+  const expected = { uploadId: UPLOAD_ID, objectPath, contentType: "video/mp4" as const, endpoint: EXPECTED_ENDPOINT };
+
+  it("parseSignedUploadGrant accepts exactly the authorize answer for this request", () => {
+    expect(parseSignedUploadGrant(grant, expected)).toEqual(grant);
+    expect(parseSignedUploadGrant({ ...grant, endpoint: "http://127.0.0.1:54321/storage/v1/upload/resumable/sign" }, { ...expected, endpoint: "http://127.0.0.1:54321/storage/v1/upload/resumable/sign" })?.endpoint)
+      .toBe("http://127.0.0.1:54321/storage/v1/upload/resumable/sign");
+    for (const [label, bad] of [
+      ["another upload id", { ...grant, uploadId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" }],
+      ["another key", { ...grant, objectPath: `99999999-9999-4999-8999-999999999999/${UPLOAD_ID}/source.mp4` }],
+      ["another bucket", { ...grant, bucket: "other" }],
+      ["another type", { ...grant, contentType: "video/webm" }],
+      ["upsert", { ...grant, upsert: true }],
+      ["another chunk size", { ...grant, chunkSize: 1 }],
+      ["no signature", { ...grant, signature: "" }],
+      ["no lifetime", { ...grant, expiresInSeconds: 0 }],
+      ["a remote plain-http endpoint", { ...grant, endpoint: "http://storage.example.com/storage/v1/upload/resumable/sign" }],
+      ["another endpoint path", { ...grant, endpoint: "https://abcdefghijklmnop.storage.supabase.co/storage/v1/object" }],
+      ["an endpoint with a query", { ...grant, endpoint: `${EXPECTED_ENDPOINT}?x=1` }],
+      ["not an object", null],
+    ] as const) {
+      expect(parseSignedUploadGrant(bad, expected), label).toBeNull();
+    }
+  });
+
+  it("review: the answer's endpoint must be exactly the one the caller's own project URL implies", () => {
+    const own = buildResumableEndpoint(TEST_SUPABASE_URL, { allowLoopback: true });
+    expect(parseSignedUploadGrant(grant, { ...expected, endpoint: own })).toEqual(grant);
+    const local = "http://127.0.0.1:54321/storage/v1/upload/resumable/sign";
+    expect(parseSignedUploadGrant({ ...grant, endpoint: local }, { ...expected, endpoint: own })).toBeNull(); // hosted page, loopback answer
+    expect(parseSignedUploadGrant({ ...grant, endpoint: "https://zzzzzzzzzzzzzzzz.storage.supabase.co/storage/v1/upload/resumable/sign" }, { ...expected, endpoint: own })).toBeNull();
+    const localOwn = buildResumableEndpoint("http://127.0.0.1:54321", { allowLoopback: true });
+    expect(parseSignedUploadGrant({ ...grant, endpoint: local }, { ...expected, endpoint: localOwn })?.endpoint).toBe(local);
+    expect(parseSignedUploadGrant({ ...grant, endpoint: "http://127.0.0.1:9999/storage/v1/upload/resumable/sign" }, { ...expected, endpoint: localOwn })).toBeNull();
+    expect(parseSignedUploadGrant(grant, { ...expected, endpoint: null })).toBeNull(); // no usable configuration: nothing
+  });
+
+  it("buildTusUploadMetadata names the bucket, the key, the type and the cache control (base64, ASCII only)", () => {
+    const pairs = Object.fromEntries(buildTusUploadMetadata(grant).split(",").map((x) => {
+      const [k, v] = x.split(" ");
+      return [k, Buffer.from(v, "base64").toString("utf8")];
+    }));
+    expect(pairs).toEqual({ bucketName: "swing-videos", objectName: objectPath, contentType: "video/mp4", cacheControl: "3600" });
+    expect(() => buildTusUploadMetadata({ ...grant, objectPath: "é" })).toThrow();
+    expect(TUS_RESUMABLE_VERSION).toBe("1.0.0");
+  });
+
+  it("resolveTusUploadUrl keeps the signature on the authorized endpoint's own origin and path", () => {
+    expect(resolveTusUploadUrl(`${EXPECTED_ENDPOINT}/abc`, EXPECTED_ENDPOINT)).toBe(`${EXPECTED_ENDPOINT}/abc`);
+    expect(resolveTusUploadUrl("/storage/v1/upload/resumable/sign/abc", EXPECTED_ENDPOINT)).toBe(`${EXPECTED_ENDPOINT}/abc`);
+    // review: dot segments resolve before the check, so they can never climb out of the endpoint's path
+    for (const climb of [`${EXPECTED_ENDPOINT}/../../object/swing-videos/x`, `${EXPECTED_ENDPOINT}/%2e%2e/%2e%2e/object/x`, `${EXPECTED_ENDPOINT}/abc/../..`]) {
+      expect(resolveTusUploadUrl(climb, EXPECTED_ENDPOINT), climb).toBeNull();
+    }
+    expect(resolveTusUploadUrl(`${EXPECTED_ENDPOINT}/a/../b`, EXPECTED_ENDPOINT)).toBe(`${EXPECTED_ENDPOINT}/b`);
+    for (const bad of [null, "", "https://evil.example.com/storage/v1/upload/resumable/sign/abc",
+      "https://abcdefghijklmnop.storage.supabase.co/storage/v1/object/abc", `${EXPECTED_ENDPOINT}/`, `${EXPECTED_ENDPOINT}/abc?x=1`,
+      "http://abcdefghijklmnop.storage.supabase.co/storage/v1/upload/resumable/sign/abc"]) {
+      expect(resolveTusUploadUrl(bad, EXPECTED_ENDPOINT), String(bad)).toBeNull();
+    }
   });
 });

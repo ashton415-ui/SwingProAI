@@ -114,8 +114,10 @@ const fullSwingRegion = (source: string = pageSource): string =>
 // ENT-1C: the owned-row read names its columns instead of `*`; the result
 // payload is read by the unified result-read authority, not this query.
 // S6-R1A: the canonical metric columns the authority resolves are selected too.
+// Full-swing media binding: the joined video also carries storage_version, which the failed-row classifier compares with
+// Storage (classifyFailedBoundSwingVideo); the playback column storage_path and every earlier field are still selected.
 const VIDEO_SELECT =
-  '.select("id, user_id, status, analysis_family, equipment_snapshot, created_at, score, feedback, tempo_ratio, swing_speed_mph, spine_angle, hip_rotation, shoulder_rotation, swing_video:swing_videos(club, title, recorded_at, created_at, status, original_filename, storage_path)")';
+  '.select("id, user_id, status, analysis_family, equipment_snapshot, created_at, score, feedback, tempo_ratio, swing_speed_mph, spine_angle, hip_rotation, shoulder_rotation, swing_video:swing_videos(club, title, recorded_at, created_at, status, original_filename, storage_path, storage_version)")';
 const OWNER_FILTER_ID = '.eq("id", params.id)';
 const OWNER_FILTER_USER = '.eq("user_id", user.id)';
 const OWNED_ROW_BOUNDARY = "if (!swing) notFound();";
@@ -501,8 +503,8 @@ const REGRESSIONS: readonly Regression[] = [
         s,
         RESULT_PAGE,
         s[RESULT_PAGE].replace(
-          ", storage_path)\")",
-          ')")',
+          ", storage_path, storage_version)\")",
+          ', storage_version)")',
         ),
       ),
     breaks: ["the projection carries the playback columns"],

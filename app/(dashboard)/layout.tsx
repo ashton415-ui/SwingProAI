@@ -1,4 +1,5 @@
 import { createClient, getServerSession } from "@/utils/supabase/server";
+import { sessionLineageId } from "@/utils/supabase/session-cookie-layout";
 import { redirect } from "next/navigation";
 import Link from "next/link";
 import { LogOut, CreditCard, Zap } from "lucide-react";
@@ -10,14 +11,30 @@ import {
   SIGN_OUT,
 } from "@/components/navigation/dashboard-navigation";
 import MobileDashboardNavigation from "@/components/navigation/MobileDashboardNavigation";
+import EndSessionForm from "@/components/navigation/EndSessionForm";
+import SessionKeeper from "@/components/navigation/SessionKeeper";
+import RenderedSessionBoundary from "@/components/navigation/RenderedSessionBoundary";
 import { CHECKOUT_AVAILABLE } from "@/lib/billing/checkout-availability";
 
 export const dynamic = "force-dynamic";
+
+// AG-WEB-READY-10-P18: a name value that shows nothing — empty, whitespace, or only characters that are never drawn
+// (Unicode default-ignorable and format characters such as zero-width spaces and joiners, and the fillers drawn as empty
+// space), as lib/coach-roster.ts treats a shown name. Constructor form: the TypeScript target predates regex-literal flags.
+const NOTHING_SHOWN = new RegExp("^[\\s\\p{Default_Ignorable_Code_Point}\\p{Cf}\\u115f\\u1160\\u2800\\u3164\\uffa0]*$", "u");
+
+/** A verified name value as the account label shows it: trimmed, or "" when it would show nothing. */
+function accountLabelText(value: unknown): string {
+  return typeof value !== "string" || NOTHING_SHOWN.test(value) ? "" : value.trim();
+}
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession();
   if (!session) redirect("/login");
   const user = session.user;
+  // The session lineage this page is rendered for (a digest of its Auth session id, never a token): End Session ends
+  // only that sign-in, never a newer one in the same browser (components/navigation/EndSessionForm.tsx).
+  const endSessionLineage = await sessionLineageId(session.access_token);
   const supabase = await createClient();
 
   const { data: profile } = await supabase
@@ -42,7 +59,10 @@ export default async function DashboardLayout({ children }: { children: React.Re
     "bg-white/5 border-white/10 text-gray-500";
 
   const roleBadgeLabel = role === "admin" ? "Admin" : role === "coach" ? tierLabel[tier] : tierLabel[tier];
-  const displayName = profile?.display_name ?? profile?.full_name ?? user.email;
+  // P18: the account label is the first NONBLANK verified value — the profile's display name, then its full name, then
+  // the verified session's email — so a blank display name never hides a valid full name or email (the phone header
+  // drops a blank label, and the sidebar showed an empty line). Nothing at all: "" (the header then shows the badge only).
+  const displayName = [profile?.display_name, profile?.full_name, user.email].map(accountLabelText).find((label) => label !== "") ?? "";
   // ENT-1D: no "Upgrade Plan" call to action while new memberships are paused;
   // Plan & Billing stays, and the plans page explains the pause.
   const showUpgradeCallout = CHECKOUT_AVAILABLE && shouldShowUpgradeCallout(role, isActive);
@@ -50,6 +70,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
   return (
     <div className="flex min-h-screen bg-golf-dark">
+      {/* The browser keeps the session current (the server never refreshes it) */}
+      <SessionKeeper />
+      {/* F1: the whole account-bearing shell (sidebar, phone/tablet navigation and the page) belongs to the account and
+          session lineage this layout was rendered for; when this browser's sign-in is confirmed to no longer be that one,
+          the boundary removes it and shows fixed guidance (components/navigation/RenderedSessionBoundary.tsx). */}
+      <RenderedSessionBoundary ownerId={user.id} lineage={endSessionLineage}>
       {/* Desktop sidebar — visible only at lg (>=1024px) and wider */}
       <aside className="hidden lg:flex w-64 bg-golf-header border-r border-white/5 flex-col fixed h-full overflow-y-auto">
         {/* Logo */}
@@ -102,12 +128,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
 
         {/* Sign out */}
         <div className="p-4 border-t border-white/5">
-          <form action={SIGN_OUT.href} method="POST">
-            <button type="submit"
-              className="flex items-center gap-3 px-3 py-2.5 w-full min-h-11 rounded-2xl text-gray-600 hover:text-white hover:bg-white/5 transition-colors text-[10px] font-black uppercase tracking-widest">
-              <LogOut size={14} />{SIGN_OUT.label}
-            </button>
-          </form>
+          <EndSessionForm
+            expectedUserId={user.id}
+            expectedSession={endSessionLineage}
+            className="flex items-center gap-3 px-3 py-2.5 w-full min-h-11 rounded-2xl text-gray-600 hover:text-white hover:bg-white/5 transition-colors text-[10px] font-black uppercase tracking-widest">
+            <LogOut size={14} />{SIGN_OUT.label}
+          </EndSessionForm>
           <div className="flex items-center gap-2 px-3 mt-4">
             <Zap size={9} className="text-golf-green" fill="currentColor" />
             <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-gray-700">AI-Integrated Analysis</p>
@@ -122,13 +148,18 @@ export default async function DashboardLayout({ children }: { children: React.Re
         roleLabel={roleBadgeLabel}
         roleBadgeClassName={roleBadgeColor}
         showUpgradeCallout={showUpgradeCallout}
+        userId={user.id}
+        endSessionLineage={endSessionLineage}
       />
 
       <main
         className="flex-1 min-w-0 min-h-screen pt-[calc(3.5rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))] md:ml-16 md:pb-[env(safe-area-inset-bottom)] lg:ml-64 lg:pt-0 lg:pb-0"
       >
+        {/* A3: the pages below send their requests only as the account this layout was rendered for (no token); the
+            boundary above provides that account (RenderedSessionProvider) */}
         {children}
       </main>
+      </RenderedSessionBoundary>
     </div>
   );
 }

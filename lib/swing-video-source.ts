@@ -86,10 +86,31 @@ export interface SwingVideoStorageClient {
   };
 }
 
+/** Storage info from the same authorized bucket handle used to sign the download. */
+export interface BoundSwingVideoStorageClient extends SwingVideoStorageClient {
+  storage: {
+    from(bucket: string): ReturnType<SwingVideoStorageClient["storage"]["from"]> & {
+      info(path: string): Promise<{ data: { version?: unknown; etag?: unknown; size?: unknown } | null; error: unknown }>;
+    };
+  };
+}
+
+export function isStorageVersion(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 && !/[^a-zA-Z0-9._-]/.test(value);
+}
+
+function isStrongETag(value: unknown): value is string {
+  // Accept one quoted opaque tag. Weak validators and wildcard predicates cannot identify bytes.
+  return typeof value === "string" && value.length <= 256 && value.startsWith('"') && value.endsWith('"')
+    && value.length > 2 && !/[^\x21\x23-\x7e]/.test(value.slice(1, -1));
+}
+
 export type SwingVideoLoad =
   | { readonly status: "ok"; readonly buffer: ArrayBuffer; readonly mimeType: SwingVideoContainer }
   | {
       readonly status:
+        | "media_unbound"
+        | "media_changed"
         | "invalid_path"
         | "missing"
         | "sign_failed"
@@ -110,6 +131,11 @@ export type SwingVideoContainer = "video/mp4" | "video/quicktime" | "video/webm"
  * service's, and the same video may well succeed on a retry.
  */
 export const UNUSABLE_VIDEO_LOADS: ReadonlySet<string> = new Set(["invalid_path", "missing", "empty", "unrecognized_format", "too_large"]);
+
+/** A full-swing submission also requires a durable match to the finalized upload. */
+export function requiresNewSwingUpload(status: string): boolean {
+  return status === "media_changed" || status === "media_unbound" || UNUSABLE_VIDEO_LOADS.has(status);
+}
 
 /**
  * Storage's answer for an object that does not exist: exactly "Object not
@@ -217,6 +243,62 @@ export async function loadOwnedSwingVideo(
   limitBytes: number,
   fetchImpl: typeof fetch = fetch,
 ): Promise<SwingVideoLoad> {
+  return downloadOwnedSwingVideo(client, path, ownerId, limitBytes, fetchImpl);
+}
+
+/** Bind the body to the accepted Storage version even if the object changes between info and GET. */
+export async function loadBoundSwingVideo(
+  client: BoundSwingVideoStorageClient,
+  path: unknown,
+  ownerId: string,
+  expectedVersion: unknown,
+  limitBytes: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<SwingVideoLoad> {
+  const binding = await readBoundTag(client, path, ownerId, expectedVersion);
+  if (binding.status !== "ok") return binding;
+  if (binding.size > limitBytes) return { status: "too_large" };
+  if (binding.size < MIN_VIDEO_BYTES) return { status: "empty" };
+  const body = await downloadOwnedSwingVideo(client, path, ownerId, limitBytes, fetchImpl, binding);
+  if (body.status !== "ok") return body;
+  // A Storage backend can issue metadata-derived tags. Recheck the immutable version
+  // after the complete body arrives, including the case of equal tags across versions.
+  const after = await readBoundTag(client, path, ownerId, expectedVersion);
+  if (after.status !== "ok") return after;
+  if (after.etag !== binding.etag || after.size !== binding.size) return { status: "media_changed" };
+  return body;
+}
+
+async function readBoundTag(
+  client: BoundSwingVideoStorageClient, path: unknown, ownerId: string, expectedVersion: unknown,
+): Promise<Exclude<SwingVideoLoad, { status: "ok" }> | { status: "ok"; etag: string; size: number }> {
+  if (!isStorageVersion(expectedVersion)) return { status: "media_unbound" };
+  const key = parseOwnedSwingVideoPath(path, ownerId);
+  if (key === null) return { status: "invalid_path" };
+  try {
+    const info = await within(client.storage.from(SWING_VIDEO_BUCKET).info(key), 15_000, null);
+    if (!info || info.error || !info.data) {
+      const error = info?.error as { status?: unknown; statusCode?: unknown; code?: unknown } | undefined;
+      const missing = isObjectNotFound(error) || error?.code === "NoSuchKey" || error?.status === 404
+        || (error?.status === 400 && error.statusCode === "404");
+      return { status: missing ? "missing" : "download_failed" };
+    }
+    if (!isStorageVersion(info.data.version)) return { status: "download_failed" };
+    if (info.data.version !== expectedVersion) return { status: "media_changed" };
+    if (!isStrongETag(info.data.etag)) return { status: "download_failed" };
+    const size = info.data.size;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) return { status: "download_failed" };
+    return { status: "ok", etag: info.data.etag, size };
+  } catch {
+    return { status: "download_failed" };
+  }
+}
+
+async function downloadOwnedSwingVideo(
+  client: SwingVideoStorageClient, path: unknown, ownerId: string, limitBytes: number,
+  fetchImpl: typeof fetch, binding?: { etag: string; size: number },
+): Promise<SwingVideoLoad> {
+  const expectedETag = binding?.etag;
   const key = parseOwnedSwingVideoPath(path, ownerId);
   if (key === null) return { status: "invalid_path" };
 
@@ -234,7 +316,21 @@ export async function loadOwnedSwingVideo(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetchImpl(url, { redirect: "error", signal: controller.signal });
+    const res = await fetchImpl(url, {
+      redirect: "error", signal: controller.signal,
+      ...(expectedETag ? { cache: "no-store" as const, headers: { "If-Match": expectedETag } } : {}),
+    });
+    if (expectedETag) {
+      const received = res.headers.get("etag");
+      if (res.status === 412 || (res.status === 200 && isStrongETag(received) && received !== expectedETag)) {
+        controller.abort();
+        return { status: "media_changed" };
+      }
+      if (res.ok && (res.status !== 200 || received !== expectedETag || res.headers.has("content-range"))) {
+        controller.abort();
+        return { status: "download_failed" };
+      }
+    }
     if (!res.ok) return { status: res.status === 404 ? "missing" : "download_failed" };
     const declared = Number(res.headers.get("content-length") ?? "0");
     if (declared > limitBytes) return { status: "too_large" };
@@ -254,6 +350,7 @@ export async function loadOwnedSwingVideo(
       }
       chunks.push(value);
     }
+    if (binding && (binding.size !== total || (declared > 0 && declared !== total))) return { status: "download_failed" };
     const bytes = new Uint8Array(total);
     let offset = 0;
     for (const chunk of chunks) {
@@ -296,11 +393,22 @@ const PROBE_BYTES = 4096;
  * A failure for any other reason (a definite provider error) keeps its usable
  * video, so it is never misreported as an upload problem.
  */
+export async function classifyFailedBoundSwingVideo(
+  client: BoundSwingVideoStorageClient, path: unknown, ownerId: string, expectedVersion: unknown,
+  fetchImpl: typeof fetch = fetch,
+): Promise<typeof VIDEO_UNUSABLE_STATUS | null> {
+  const binding = await readBoundTag(client, path, ownerId, expectedVersion);
+  if (binding.status !== "ok") return requiresNewSwingUpload(binding.status) ? VIDEO_UNUSABLE_STATUS : null;
+  if (binding.size < MIN_VIDEO_BYTES || binding.size > MAX_ANALYSIS_VIDEO_BYTES) return VIDEO_UNUSABLE_STATUS;
+  return classifyFailedAnalysisVideo(client, path, ownerId, fetchImpl, binding.etag);
+}
+
 export async function classifyFailedAnalysisVideo(
   client: SwingVideoStorageClient,
   path: unknown,
   ownerId: string,
   fetchImpl: typeof fetch = fetch,
+  expectedETag?: string,
 ): Promise<typeof VIDEO_UNUSABLE_STATUS | null> {
   const key = parseOwnedSwingVideoPath(path, ownerId);
   if (key === null) return VIDEO_UNUSABLE_STATUS;
@@ -324,8 +432,14 @@ export async function classifyFailedAnalysisVideo(
     const res = await fetchImpl(url, {
       redirect: "error",
       signal: controller.signal,
-      headers: { Range: `bytes=0-${PROBE_BYTES - 1}` },
+      headers: { Range: `bytes=0-${PROBE_BYTES - 1}`, ...(expectedETag ? { "If-Match": expectedETag } : {}) },
+      ...(expectedETag ? { cache: "no-store" as const } : {}),
     });
+    if (expectedETag && res.status === 412) return VIDEO_UNUSABLE_STATUS;
+    if (expectedETag && res.ok && res.headers.get("etag") !== expectedETag) {
+      controller.abort();
+      return isStrongETag(res.headers.get("etag")) ? VIDEO_UNUSABLE_STATUS : null;
+    }
     // 416: not even the first byte exists — an empty object.
     if (res.status === 404 || res.status === 416) return VIDEO_UNUSABLE_STATUS;
     if (!res.ok || !res.body) return null;
