@@ -43,7 +43,7 @@ function readSource(relativePath: string): string {
 type RecordedCall = readonly [method: string, ...args: unknown[]];
 
 interface InfoResult {
-  data: { id?: unknown; size?: unknown; contentType?: unknown } | null;
+  data: { id?: unknown; version?: unknown; size?: unknown; contentType?: unknown } | null;
   error: { status?: unknown; statusCode?: unknown; message?: string } | null;
 }
 
@@ -69,8 +69,9 @@ interface FakeClient {
   calls: RecordedCall[];
 }
 
+const STORAGE_VERSION = "14367147-5e43-4eca-b1b4-bdb57466507e";
 const OK_INFO: InfoResult = {
-  data: { id: "storage-object-id", size: 1024, contentType: "video/mp4" },
+  data: { id: "storage-object-id", version: STORAGE_VERSION, size: 1024, contentType: "video/mp4" },
   error: null,
 };
 
@@ -215,6 +216,7 @@ function canonicalRow(overrides: Record<string, unknown> = {}): Record<string, u
     user_id: CALLER_ID,
     storage_path: OBJECT_PATH,
     video_url: OBJECT_PATH,
+    storage_version: STORAGE_VERSION,
     file_size: 1024,
     mime_type: "video/mp4",
     status: "uploaded",
@@ -396,7 +398,7 @@ describe("D2 finalize — path derivation", () => {
     ["video/webm", "webm"],
   ])("44-46. %s verifies source.%s under the verified caller's folder", async (mime, ext) => {
     const client = makeFakeClient({
-      info: { data: { id: "obj", size: 2048, contentType: mime }, error: null },
+      info: { data: { id: "obj", version: STORAGE_VERSION, size: 2048, contentType: mime }, error: null },
       insert: { data: null, error: null },
     });
     setAuthenticated(client);
@@ -446,7 +448,7 @@ describe("D2 finalize — path derivation", () => {
 describe("D2 finalize — stored metadata is authoritative", () => {
   it.each(SUPPORTED_UPLOAD_MIME_TYPES)("51-53. accepts a valid %s object", async (mime) => {
     const client = makeFakeClient({
-      info: { data: { id: "obj", size: 5, contentType: mime }, error: null },
+      info: { data: { id: "obj", version: STORAGE_VERSION, size: 5, contentType: mime }, error: null },
       insert: { data: null, error: null },
     });
     setAuthenticated(client);
@@ -456,16 +458,16 @@ describe("D2 finalize — stored metadata is authoritative", () => {
 
   const invalidMetadata: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
     ["missing size", { id: "obj", contentType: "video/mp4" }],
-    ["zero size", { id: "obj", size: 0, contentType: "video/mp4" }],
-    ["negative size", { id: "obj", size: -1, contentType: "video/mp4" }],
-    ["fractional size", { id: "obj", size: 12.5, contentType: "video/mp4" }],
-    ["unsafe integer size", { id: "obj", size: Number.MAX_SAFE_INTEGER + 2, contentType: "video/mp4" }],
-    ["over-limit size", { id: "obj", size: MAX_UPLOAD_BYTES + 1, contentType: "video/mp4" }],
-    ["string size", { id: "obj", size: "1024", contentType: "video/mp4" }],
-    ["missing contentType", { id: "obj", size: 1024 }],
-    ["unsupported contentType", { id: "obj", size: 1024, contentType: "video/x-matroska" }],
-    ["case-mutated contentType", { id: "obj", size: 1024, contentType: "VIDEO/MP4" }],
-    ["contentType with charset", { id: "obj", size: 1024, contentType: "video/mp4;charset=utf-8" }],
+    ["zero size", { id: "obj", version: STORAGE_VERSION, size: 0, contentType: "video/mp4" }],
+    ["negative size", { id: "obj", version: STORAGE_VERSION, size: -1, contentType: "video/mp4" }],
+    ["fractional size", { id: "obj", version: STORAGE_VERSION, size: 12.5, contentType: "video/mp4" }],
+    ["unsafe integer size", { id: "obj", version: STORAGE_VERSION, size: Number.MAX_SAFE_INTEGER + 2, contentType: "video/mp4" }],
+    ["over-limit size", { id: "obj", version: STORAGE_VERSION, size: MAX_UPLOAD_BYTES + 1, contentType: "video/mp4" }],
+    ["string size", { id: "obj", version: STORAGE_VERSION, size: "1024", contentType: "video/mp4" }],
+    ["missing contentType", { id: "obj", version: STORAGE_VERSION, size: 1024 }],
+    ["unsupported contentType", { id: "obj", version: STORAGE_VERSION, size: 1024, contentType: "video/x-matroska" }],
+    ["case-mutated contentType", { id: "obj", version: STORAGE_VERSION, size: 1024, contentType: "VIDEO/MP4" }],
+    ["contentType with charset", { id: "obj", version: STORAGE_VERSION, size: 1024, contentType: "video/mp4;charset=utf-8" }],
   ];
 
   it.each(invalidMetadata)("54-64. rejects %s", async (_name, data) => {
@@ -482,7 +484,7 @@ describe("D2 finalize — stored metadata is authoritative", () => {
 
   it("65. a stored type that disagrees with the request is refused", async () => {
     const client = makeFakeClient({
-      info: { data: { id: "obj", size: 1024, contentType: "video/webm" }, error: null },
+      info: { data: { id: "obj", version: STORAGE_VERSION, size: 1024, contentType: "video/webm" }, error: null },
       insert: { data: null, error: null },
     });
     setAuthenticated(client);
@@ -495,7 +497,7 @@ describe("D2 finalize — stored metadata is authoritative", () => {
 
   it("66. a size at exactly the ceiling is accepted", async () => {
     const client = makeFakeClient({
-      info: { data: { id: "obj", size: MAX_UPLOAD_BYTES, contentType: "video/mp4" }, error: null },
+      info: { data: { id: "obj", version: STORAGE_VERSION, size: MAX_UPLOAD_BYTES, contentType: "video/mp4" }, error: null },
       insert: { data: null, error: null },
     });
     setAuthenticated(client);
@@ -647,6 +649,8 @@ describe("D2 finalize — existing row", () => {
     ["storage_path", { storage_path: `${CALLER_ID}/other/source.mp4` }],
     ["video_url", { video_url: "https://example.com/signed" }],
     ["file_size", { file_size: 999 }],
+    ["storage_version", { storage_version: "different-version" }],
+    ["legacy binding", { storage_version: null }],
     ["mime_type", { mime_type: "video/webm" }],
     ["status", { status: "pending" }],
     ["id", { id: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff" }],
@@ -694,7 +698,7 @@ describe("D2 finalize — existing row", () => {
 // ─── F. First finalization ────────────────────────────────────────────────────
 
 describe("D2 finalize — new registration", () => {
-  it("86. inserts exactly the seven canonical columns", async () => {
+  it("86. inserts the canonical columns including the observed Storage version", async () => {
     const client = makeFakeClient({ insert: { data: null, error: null } });
     setAuthenticated(client);
     const response = await finalizePOST(post(validBody()));
@@ -704,13 +708,14 @@ describe("D2 finalize — new registration", () => {
     expect(insert).toHaveLength(1);
     const row = insert[0][1] as Record<string, unknown>;
     expect(Object.keys(row).sort()).toEqual(
-      ["file_size", "id", "mime_type", "status", "storage_path", "user_id", "video_url"].sort(),
+      ["file_size", "id", "mime_type", "status", "storage_path", "storage_version", "user_id", "video_url"].sort(),
     );
     expect(row).toEqual({
       id: UPLOAD_ID,
       user_id: CALLER_ID,
       storage_path: OBJECT_PATH,
       video_url: OBJECT_PATH,
+      storage_version: STORAGE_VERSION,
       file_size: 1024,
       mime_type: "video/mp4",
       status: "uploaded",
@@ -727,7 +732,7 @@ describe("D2 finalize — new registration", () => {
 
   it("88. writes the authoritative Storage size, not a caller's number", async () => {
     const client = makeFakeClient({
-      info: { data: { id: "obj", size: 7777, contentType: "video/mp4" }, error: null },
+      info: { data: { id: "obj", version: STORAGE_VERSION, size: 7777, contentType: "video/mp4" }, error: null },
       insert: { data: null, error: null },
     });
     setAuthenticated(client);
@@ -1035,6 +1040,7 @@ describe("D2 DTO helpers", () => {
       userId: CALLER_ID,
       objectPath: OBJECT_PATH,
       fileSize: 1024,
+      storageVersion: STORAGE_VERSION,
       contentType: "video/mp4" as const,
     };
     expect(isCanonicalFinalizedRow(canonicalRow(), expected)).toBe(true);
@@ -1128,7 +1134,7 @@ describe("P2 finalize — optional web clip metadata", () => {
     expect(insertCalls(client)[0][1]).toMatchObject({ trim_start: 3700, trim_end: 3712.5 });
   });
 
-  it("a request without metadata is unchanged: the seven canonical columns", async () => {
+  it("a request without optional clip metadata keeps its original shape", async () => {
     expect(parseUploadFinalizeRequest(validBody())).toEqual({ uploadId: UPLOAD_ID, mimeType: "video/mp4" });
   });
 
@@ -1139,7 +1145,7 @@ describe("P2 finalize — optional web clip metadata", () => {
     expect(response.status).toBe(200);
     const row = insertCalls(client)[0][1] as Record<string, unknown>;
     expect(row).toEqual({
-      id: UPLOAD_ID, user_id: CALLER_ID, storage_path: OBJECT_PATH, video_url: OBJECT_PATH, file_size: 1024,
+      id: UPLOAD_ID, user_id: CALLER_ID, storage_path: OBJECT_PATH, video_url: OBJECT_PATH, storage_version: STORAGE_VERSION, file_size: 1024,
       mime_type: "video/mp4", status: "uploaded", original_filename: "swing_take-2.mp4", trim_start: 1.25, trim_end: 4.5,
     });
   });
@@ -1183,5 +1189,23 @@ describe("P2 finalize — optional web clip metadata", () => {
     client = makeFakeClient({ selects: [{ data: stored, error: null }] });
     setAuthenticated(client);
     expect((await finalizePOST(post(validBody()))).status).toBe(200);
+  });
+});
+
+describe("full-swing storage binding at finalization", () => {
+  it("refuses an object without a Storage version before inserting", async () => {
+    const client = makeFakeClient({ info: { data: { id: "obj", size: 1024, contentType: "video/mp4" }, error: null } });
+    setAuthenticated(client);
+    expect((await finalizePOST(post(validBody()))).status).toBe(409);
+    expect(insertCalls(client)).toHaveLength(0);
+  });
+
+  it("returns a conflict if Storage changed between info and the insert", async () => {
+    const client = makeFakeClient({ insert: { data: null, error: { code: "PVM01" } } });
+    setAuthenticated(client);
+    const response = await finalizePOST(post(validBody()));
+    expect(response.status).toBe(409);
+    expect(await bodyOf(response)).toMatchObject({ error: { code: "UPLOAD_CONFLICT" } });
+    expect(insertCalls(client)).toHaveLength(1);
   });
 });

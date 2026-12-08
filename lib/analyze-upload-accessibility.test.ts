@@ -161,9 +161,12 @@ describe("a revisited failed analysis shows why, without requesting another anal
   const swingsPage = readFileSync(path.join(__dirname, "..", "app/(dashboard)/swings/[id]/page.tsx"), "utf8");
 
   it("both server pages classify a failed row from its stored object, and only a failed row", () => {
-    expect(reportPage).toContain('view.status === "failed"\n      ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)\n      : null;');
+    // Full-swing media binding: a full-swing row is classified against its finalized Storage version
+    // (classifyFailedBoundSwingVideo); a putting row on the swings page keeps the unbound classifier. Only a failed row is
+    // classified on either page.
+    expect(reportPage).toContain('view.status === "failed"\n      ? await classifyFailedBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version)\n      : null;');
     expect(reportPage).toContain("failedReason={failedReason}");
-    expect(swingsPage).toContain('swing.status === "failed"\n      ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)\n      : null;');
+    expect(swingsPage).toContain('swing.status === "failed"\n      ? (isPutt\n        ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)\n        : await classifyFailedBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version))\n      : null;');
   });
 
   it("the report's stored failed view shows the upload-again guidance with no Retry, and keeps Retry otherwise", () => {

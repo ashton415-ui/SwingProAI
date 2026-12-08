@@ -12,6 +12,8 @@ import { requireBearerHeader } from "@/lib/api/protected-web-boundary";
  * in the route file itself, so the handler's are restated here exactly (app/api/analyze-swing/route.ts). The P4 tests
  * compare the two files' settings.
  */
+// Storage object-info reads must see the current generation on every request.
+export const fetchCache = "force-no-store";
 export const maxDuration = 300;
 
 export async function POST(request: NextRequest): Promise<Response> {

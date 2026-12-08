@@ -28,6 +28,7 @@ import {
 import { readExecutionState } from "@/lib/analysis-execution-claim";
 import {
   classifyFailedAnalysisVideo,
+  classifyFailedBoundSwingVideo,
   signOwnedSwingVideoPlayback,
   VIDEO_UNUSABLE_COPY,
   VIDEO_UNUSABLE_STATUS,
@@ -58,6 +59,7 @@ interface SwingVideoJoin {
   title?: string | null;
   original_filename?: string | null;
   storage_path?: string | null;
+  storage_version?: string | null;
 }
 
 export default async function SwingDetailPage({
@@ -84,7 +86,7 @@ export default async function SwingDetailPage({
   // by the unified result-read authority, so no raw row reaches anything below.
   const { data: ownedRow } = await supabase
     .from("swing_analysis")
-    .select("id, user_id, status, analysis_family, equipment_snapshot, created_at, score, feedback, tempo_ratio, swing_speed_mph, spine_angle, hip_rotation, shoulder_rotation, swing_video:swing_videos(club, title, recorded_at, created_at, status, original_filename, storage_path)")
+    .select("id, user_id, status, analysis_family, equipment_snapshot, created_at, score, feedback, tempo_ratio, swing_speed_mph, spine_angle, hip_rotation, shoulder_rotation, swing_video:swing_videos(club, title, recorded_at, created_at, status, original_filename, storage_path, storage_version)")
     .eq("id", params.id)
     .eq("user_id", user.id)
     .single();
@@ -122,8 +124,8 @@ export default async function SwingDetailPage({
   // A signing failure is not an analysis failure. It resolves to null, the
   // replay simply does not render, and the result below is untouched.
   const joinedVideo = swing.swing_video as
-    | { storage_path?: string | null }
-    | { storage_path?: string | null }[]
+    | SwingVideoJoin
+    | SwingVideoJoin[]
     | null;
   const videoRow = Array.isArray(joinedVideo) ? (joinedVideo[0] ?? null) : joinedVideo;
 
@@ -132,9 +134,12 @@ export default async function SwingDetailPage({
   // ENT-1D. A failed analysis says why when the reason is its video: decided
   // from the stored object (no stored reason, no provider call). Any other
   // failure gets the family-neutral banner below.
+  const isPutt = swing.analysis_family === "putting";
   const failedReason =
     swing.status === "failed"
-      ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)
+      ? (isPutt
+        ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)
+        : await classifyFailedBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version))
       : null;
 
   // Extract individual metrics from the authorized core metrics
@@ -175,7 +180,6 @@ export default async function SwingDetailPage({
   const historicalClubName = getHistoricalEquipmentDisplayName(swing.equipment_snapshot);
 
   // Database-owned analysis family for putting results
-  const isPutt = swing.analysis_family === "putting";
 
   const isAwaitingResult = swing.status === "processing" || swing.status === "pending";
 

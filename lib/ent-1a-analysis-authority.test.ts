@@ -70,6 +70,8 @@ const state = vi.hoisted(() => ({
   sessionPayloadReads: [] as { table: string; columns: string }[],
   videoAvailable: false,
   signingOutage: false,
+  // Full-swing media binding: the stored object's byte count, as Storage's object info reports it (set by storageOnlyFetch)
+  objectSize: 0,
   beforeDispatch: null as null | (() => void),
   adminUpdateErrorOnce: false,
   dispatchPersistsThenErrors: false,
@@ -386,6 +388,8 @@ class FakeQuery implements PromiseLike<{ data: unknown; error: unknown }> {
               original_filename: null,
               video_url: "",
               storage_path: state.videoAvailable ? `${a.user_id}/clip.mp4` : null,
+              // Full-swing media binding: the Storage version finalization bound to this row (none without a stored clip)
+              storage_version: state.videoAvailable ? OBJECT_VERSION : null,
               mime_type: null,
               file_size: null,
             };
@@ -492,6 +496,15 @@ function makeSessionClient() {
     from: (table: string) => new FakeQuery("session", table),
     storage: {
       from: () => ({
+        // Full-swing media binding: Storage's object info for the stored clip, read on the same bucket handle before the
+        // signed download and again after the body (lib/swing-video-source.ts loadBoundSwingVideo): its immutable version,
+        // strong ETag and byte count. A missing object answers as Storage does (400 wrapping a 404).
+        info: async () => {
+          state.log.push("storage.info");
+          return state.videoAvailable
+            ? { data: { version: OBJECT_VERSION, etag: OBJECT_ETAG, size: state.objectSize }, error: null }
+            : { data: null, error: { message: "Object not found", status: 400, statusCode: "404" } };
+        },
         createSignedUrl: async (path: string) => {
           state.log.push("storage.sign");
           // The exact form Storage mints for the configured project
@@ -713,15 +726,24 @@ function findElements(node: unknown, type: unknown, found: React.ReactElement[] 
 const SYNTHETIC_CLIP = new Uint8Array(4096);
 SYNTHETIC_CLIP.set([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
 
+/** Full-swing media binding: the stored clip's Storage version (bound at finalization) and its strong HTTP ETag. */
+const OBJECT_VERSION = "3f1c2b8e-6d4a-4c1e-9f2b-7a5d0c9e1b42";
+const OBJECT_ETAG = '"9b2cf535f27731c974343645a3985328"';
+
 /**
  * The only network this suite answers: the owner's object at the exact signed
  * Storage URL the fake client mints. Anything else is logged and refused.
+ * Full-swing media binding: `body` is the stored object (its byte count is what Storage's info reports); the signed GET
+ * answers with the object's strong ETag, and a conditional GET naming any other tag is refused with 412, as Storage does.
  */
 function storageOnlyFetch(body: Uint8Array<ArrayBuffer>) {
-  return vi.fn(async (url: RequestInfo | URL) => {
+  state.objectSize = body.byteLength;
+  return vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     if (String(url).startsWith("https://storage.invalid/storage/v1/object/sign/swing-videos/")) {
       state.log.push("storage.download");
-      return new Response(body, { status: 200, headers: { "content-type": "video/mp4" } });
+      const ifMatch = new Headers(init?.headers).get("if-match");
+      if (ifMatch !== null && ifMatch !== OBJECT_ETAG) return new Response(null, { status: 412 });
+      return new Response(body, { status: 200, headers: { "content-type": "video/mp4", etag: OBJECT_ETAG } });
     }
     state.log.push("fetch");
     throw new Error("network is not available in this suite");
@@ -1619,7 +1641,8 @@ describe("J2. an analysis without a usable video is refused before the provider"
     expect(route).not.toContain("proceeding without inline video");
     expect(route).not.toContain("(text only)");
     expect(route).not.toContain("No video was attached");
-    const fullSwingLoad = route.indexOf("const videoData = await loadOwnedSwingVideo(supabase, videoRow?.storage_path");
+    // Full-swing media binding: the full-swing load is the version-bound one (the row's storage_version against Storage)
+    const fullSwingLoad = route.indexOf("const videoData = await loadBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version");
     const gate = route.indexOf('if (videoData.status !== "ok") {', fullSwingLoad);
     const dispatch = route.indexOf("markProviderDispatched({ analysisId, userId: user.id, claimId })", fullSwingLoad);
     expect(fullSwingLoad).toBeGreaterThan(0);

@@ -52,7 +52,7 @@ import { NextRequest } from "next/server";
 import { POST } from "@/app/api/analyze-swing/route";
 import { POST as uploadV1 } from "@/app/api/v1/upload/route";
 import { getSignedUploadUrl, recordPendingAnalysis } from "@/app/(dashboard)/analyze/upload-actions";
-import { canonicalUploadFileName, classifyFailedAnalysisVideo, loadOwnedSwingVideo, signOwnedSwingVideoPlayback } from "@/lib/swing-video-source";
+import { canonicalUploadFileName, classifyFailedBoundSwingVideo, classifyFailedAnalysisVideo, loadOwnedSwingVideo, signOwnedSwingVideoPlayback } from "@/lib/swing-video-source";
 import { admin, cleanupFixtures, createAnalysis, createGolfer, operatorSql, row, SYNTHETIC_VIDEO, type Golfer } from "./ent1d-fixtures";
 import { outboundViolations } from "./ent1d-app-setup";
 import { KEY_VECTORS, OTHER, OWNER } from "./ent1d-video-key-vectors";
@@ -393,17 +393,35 @@ describe.skipIf(process.env.ENT1D_GUARD !== "on")("owner-bound video sources", (
       expect(provider.calls).toBe(0);
     });
 
-    it("a refused analysis is retryable: once the object is usable, exactly one provider call completes it", async () => {
+    it("captures Storage's version once and refuses to relabel a finalized row", async () => {
+      const id = await createAnalysis(golfer, "full_swing", { upload: true });
+      const read = () => admin.from("swing_videos").select("storage_path, storage_version").eq("id", id).single();
+      const { data: saved, error } = await read();
+      expect(error).toBeNull();
+      if (!saved) throw new Error("missing fixture video");
+      const info = await admin.storage.from("swing-videos").info(saved.storage_path);
+      expect(info.error).toBeNull();
+      expect(saved.storage_version).toBeTruthy();
+      expect(saved.storage_version).toBe(info.data?.version);
+      const relabel = await admin.from("swing_videos").update({ storage_version: "other" }).eq("id", id);
+      expect(relabel.error?.code).toBe("PVM01");
+      expect((await read()).data?.storage_version).toBe(saved.storage_version);
+    });
+
+    it("a replacement stays ineligible for the original analysis and a freshly finalized clip succeeds", async () => {
       const id = await createAnalysis(golfer, "full_swing", { upload: true });
       const key = (await admin.from("swing_videos").select("storage_path").eq("id", id).single()).data?.storage_path as string;
       expect((await admin.storage.from("swing-videos").upload(key, new Uint8Array(0), { contentType: "video/mp4", upsert: true })).error).toBeNull();
       expect(await analyze(id)).toBe(422);
       expect(provider.calls).toBe(0);
       expect((await admin.storage.from("swing-videos").upload(key, SYNTHETIC_VIDEO, { contentType: "video/mp4", upsert: true })).error).toBeNull();
-      expect(await analyze(id)).toBe(200);
+      expect(await analyze(id)).toBe(422);
+      expect(provider.calls).toBe(0);
+      const fresh = await createAnalysis(golfer, "full_swing", { upload: true });
+      expect(await analyze(fresh)).toBe(200);
       expect(provider.calls).toBe(1);
       expect(inlineVideoSent()).toBe(true);
-      expect(await row(id)).toMatchObject({ status: "complete", score: 75 });
+      expect(await row(fresh)).toMatchObject({ status: "complete", score: 75 });
     });
 
     it("a revisited failed analysis is classified from real Storage: unusable objects say so, a usable one keeps its Retry", async () => {
@@ -416,11 +434,12 @@ describe.skipIf(process.env.ENT1D_GUARD !== "on")("owner-bound video sources", (
       ];
       for (const [label, bytes, expected] of cases) {
         const id = await createAnalysis(golfer, "full_swing", { upload: true });
-        const key = (await admin.from("swing_videos").select("storage_path").eq("id", id).single()).data?.storage_path as string;
+        const { data } = await admin.from("swing_videos").select("storage_path, storage_version").eq("id", id).single();
+        const key = data!.storage_path as string;
         if (bytes === null) expect((await admin.storage.from("swing-videos").remove([key])).error).toBeNull();
-        else expect((await admin.storage.from("swing-videos").upload(key, bytes, { contentType: "video/mp4", upsert: true })).error).toBeNull();
+        else if (expected !== null) expect((await admin.storage.from("swing-videos").upload(key, bytes, { contentType: "video/mp4", upsert: true })).error).toBeNull();
         // Signed on the golfer's own session, exactly as the report pages do.
-        expect(await classifyFailedAnalysisVideo(sessionClient(golfer), key, golfer.id), label).toBe(expected);
+        expect(await classifyFailedBoundSwingVideo(sessionClient(golfer), key, golfer.id, data!.storage_version), label).toBe(expected);
         // And the route agrees on the same object.
         expect(await analyze(id), label).toBe(expected === null ? 200 : 422);
       }

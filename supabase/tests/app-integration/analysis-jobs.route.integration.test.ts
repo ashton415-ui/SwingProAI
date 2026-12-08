@@ -26,7 +26,7 @@ vi.mock("@/lib/gemini-transport", async (importOriginal) => {
 import { NextRequest } from "next/server";
 import { POST } from "@/app/api/analyze-swing/route";
 import { GET as getResultV1 } from "@/app/api/v1/analyses/[id]/route";
-import { runWorkerOnce, type WorkerVideoSource } from "@/lib/analysis-job-worker";
+import { runWorkerOnce } from "@/lib/analysis-job-worker";
 import { createSyntheticFullSwingAdapter } from "@/lib/analysis-provider-adapter";
 import { ADMISSION_PAUSED_COPY, CLIENT_UPDATE_COPY, INTERRUPTED_UNRESOLVED_COPY, IN_PROGRESS_COPY, LIMIT_REACHED_COPY, NOT_FOUND_COPY, STALLED_COPY, SUPERSEDED_COPY } from "@/lib/analysis-attempt-precedence";
 import { claimAnalysisExecution } from "@/lib/analysis-execution-claim";
@@ -37,14 +37,11 @@ import { outboundViolations } from "./ent1d-app-setup";
 import { drainQueue, jobsOf, ledgerOfAnalysis, operator, psql, psqlTry, queueMode, resetControl, setControl, workerRpc } from "./analysis-jobs-harness";
 import { currentM1Postflight } from "./analysis-jobs-search-path";
 
-const video: WorkerVideoSource = {
-  async load(job) {
-    if (!job.storagePath.startsWith(`${job.userId}/`)) return { status: "unusable" };
-    const r = await admin.storage.from("swing-videos").download(job.storagePath);
-    if (r.error || !r.data) return { status: "unusable" };
-    return { status: "ok", bytes: await r.data.arrayBuffer(), mimeType: "video/mp4" };
-  },
-};
+// Full-swing media binding: uploaded fixtures are bound to their Storage version at insertion, so the worker reads the
+// job's object on the bound path (loadBoundSwingVideo: version, strong ETag and size, re-checked after the body) through
+// this Storage client, here the service-role client as in analysis-jobs.worker.integration.test.ts. The legacy `video`
+// source serves only unbound synthetic fixtures; given a bound job without `storage`, the worker requeues it.
+const storage = admin;
 
 async function analyze(golfer: Golfer | null, analysisId: string, options: { declared?: boolean; body?: Record<string, unknown> } = {}) {
   request.authorization = golfer ? `Bearer ${golfer.accessToken}` : null;
@@ -59,7 +56,7 @@ async function readV1(golfer: Golfer, analysisId: string) {
   const res = await getResultV1(new Request(`http://localhost/api/v1/analyses/${analysisId}`), { params: { id: analysisId } });
   return { status: res.status, body: (await res.json()) as { data?: Record<string, unknown> } };
 }
-const work = () => runWorkerOnce({ workerId: "route-test", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), video });
+const work = () => runWorkerOnce({ workerId: "route-test", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), storage });
 const dispatches = (analysisId: string) => jobsOf(analysisId).filter((j) => j.dispatched_at !== null).length;
 
 let golfer: Golfer;
@@ -249,7 +246,7 @@ describe("reviews 1: HTTP mapping of running and interrupted work; reads through
     expect(await analyze(golfer, live)).toMatchObject({ status: 409, body: { status: "processing", error: IN_PROGRESS_COPY } });
     const id = await createAnalysis(golfer, "full_swing", { upload: true });
     await analyze(golfer, id);
-    expect((await runWorkerOnce({ workerId: "route-test", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unknown" } }), video })).kind).toBe("outcome_unknown");
+    expect((await runWorkerOnce({ workerId: "route-test", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unknown" } }), storage })).kind).toBe("outcome_unknown");
     const r = await analyze(golfer, id);
     expect(r.status).toBe(409);
     // A1: an attempt whose dispatch is unresolved is described accurately (its outcome is not confirmed yet), never as
@@ -317,7 +314,7 @@ describe("A1: attempt identity, unreadable status, read/press agreement and putt
     expect(first.status).toBe(202);
     const g1 = (first.body.attempt as { id: string }).id;
     const failing = createSyntheticFullSwingAdapter({ outcome: { kind: "unusable" } });
-    expect((await runWorkerOnce({ workerId: "route-a1", rpc: workerRpc(), adapter: failing, video })).kind).toBe("failed");
+    expect((await runWorkerOnce({ workerId: "route-a1", rpc: workerRpc(), adapter: failing, storage })).kind).toBe("failed");
     const retry = await analyze(golfer, id, { body: { retryOfAttemptId: g1 } });
     expect(retry.status).toBe(202);
     const g2 = (retry.body.attempt as { id: string }).id;

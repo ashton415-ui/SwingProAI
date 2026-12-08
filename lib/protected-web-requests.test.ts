@@ -335,8 +335,9 @@ describe("P4 web endpoints — each reuses its existing handler with the handler
     expect(settings(readSource(web))).toEqual(settings(readSource(existing)));
   });
 
-  it("the analysis route's 300 s limit is restated on its web endpoint", () => {
-    expect(settings(readSource("app/api/web/analyze-swing/route.ts"))).toEqual({ maxDuration: "300" });
+  it("the media endpoints require fresh Storage reads and retain the analysis time budget", () => {
+    expect(settings(readSource("app/api/web/analyze-swing/route.ts"))).toEqual({ maxDuration: "300", fetchCache: '"force-no-store"' });
+    expect(settings(readSource("app/api/web/uploads/finalize/route.ts"))).toEqual({ fetchCache: '"force-no-store"' });
   });
 
   it.each(pairs)("%s imports the existing POST and hands it to the boundary, and does nothing else", (web, _existing, module, shape) => {

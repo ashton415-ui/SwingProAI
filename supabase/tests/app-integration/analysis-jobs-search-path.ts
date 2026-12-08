@@ -4,6 +4,9 @@
 // analysis_jobs_owner and on the two ENT-1D helpers that run inside them. M1 (20261127120000) is unchanged, so its
 // install-time postflight still pins `search_path=""` in AJ-POST-4; `currentM1Postflight()` is that postflight with
 // only those three pinned arrays switched to P7's setting, so the suites can keep replaying every other M1 check.
+// Full-swing media binding (20261206221500) grants analysis_jobs_owner column SELECT(storage_version) on
+// public.swing_videos, which acquire_analysis_job reads; AJ-POST-24's swing_videos set gains exactly that one entry here
+// (every other relation, column, privilege, grant option and role check is replayed unchanged; M1's bytes are unchanged).
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -71,7 +74,13 @@ export function block(source: string, tag: string): string {
   return source.slice(start, end + close.length);
 }
 
-/** M1's postflight with AJ-POST-4's three pinned `search_path=""` arrays switched to P7's setting (nothing else). */
+/** M1's install-time AJ-POST-24 set for public.swing_videos, and the current one after the media binding's column read. */
+export const M1_SWING_VIDEOS_OWNER_READS = "else array['id:SELECT','status:SELECT','storage_path:SELECT','user_id:SELECT'] end;";
+export const CURRENT_SWING_VIDEOS_OWNER_READS =
+  "else array['id:SELECT','status:SELECT','storage_path:SELECT','storage_version:SELECT','user_id:SELECT'] end;";
+
+/** M1's postflight with AJ-POST-4's three pinned `search_path=""` arrays switched to P7's setting, and AJ-POST-24's
+ *  swing_videos set extended by the media binding's SELECT(storage_version) (nothing else). */
 export function currentM1Postflight(): string {
   const pf = block(M1, "postflight");
   const from = pf.indexOf("foreach f in array v_definer loop");
@@ -81,7 +90,10 @@ export function currentM1Postflight(): string {
   const pinned = `'${M1_PIN}'`;
   const count = segment.split(pinned).length - 1;
   if (count !== 3) throw new Error(`AJ-POST-4: expected 3 pinned search_path arrays, found ${count}`);
-  return pf.slice(0, from) + segment.split(pinned).join(`'${TRUSTED}'`) + pf.slice(to);
+  const withP7 = pf.slice(0, from) + segment.split(pinned).join(`'${TRUSTED}'`) + pf.slice(to);
+  const reads = withP7.split(M1_SWING_VIDEOS_OWNER_READS).length - 1;
+  if (reads !== 1) throw new Error(`AJ-POST-24: expected exactly one swing_videos set, found ${reads}`);
+  return withP7.replace(M1_SWING_VIDEOS_OWNER_READS, CURRENT_SWING_VIDEOS_OWNER_READS);
 }
 
 /** Every changed function, as `public.<signature>`, for SQL generation. */

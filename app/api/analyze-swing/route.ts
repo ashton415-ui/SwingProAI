@@ -89,9 +89,10 @@ import {
   type ExecutionFamily,
 } from "@/lib/analysis-execution-claim";
 import {
+  loadBoundSwingVideo,
   loadOwnedSwingVideo,
   MAX_ANALYSIS_VIDEO_BYTES,
-  UNUSABLE_VIDEO_LOADS,
+  requiresNewSwingUpload,
   VIDEO_UNUSABLE_COPY,
   VIDEO_UNUSABLE_STATUS,
 } from "@/lib/swing-video-source";
@@ -110,6 +111,8 @@ import {
   validatePuttingModelResponse,
 } from "@/lib/putting-analysis-contract";
 
+// Storage object-info reads must see the current generation on every request.
+export const fetchCache = "force-no-store";
 export const maxDuration = 300;
 
 /** Single home of the credential precedence, so the putting branch cannot
@@ -827,7 +830,7 @@ export async function POST(req: NextRequest) {
     .from("swing_analysis")
     // ENT-1C. The identity and core columns only: the result payload is read
     // by the server after ownership is proved, never by the caller's session.
-    .select(`${ANALYSIS_OWNER_COLUMNS}, swing_video:swing_videos(id, club, original_filename, storage_path, mime_type, file_size)`)
+    .select(`${ANALYSIS_OWNER_COLUMNS}, swing_video:swing_videos(id, club, original_filename, storage_path, storage_version, mime_type, file_size)`)
     .eq("id", analysisId)
     .eq("user_id", user.id)
     .single();
@@ -1020,6 +1023,7 @@ export async function POST(req: NextRequest) {
     club: string | null;
     original_filename: string | null;
     storage_path: string | null;
+    storage_version: string | null;
     mime_type: string | null;
     file_size: number | null;
   } | null;
@@ -1071,7 +1075,7 @@ export async function POST(req: NextRequest) {
   // every observation and score would be invented, whatever metrics the
   // client sent (ENT-1D D1).
   console.log("[analyze-swing] fetching video for inline (limit:", MAX_ANALYSIS_VIDEO_BYTES / 1_048_576, "MB)");
-  const videoData = await loadOwnedSwingVideo(supabase, videoRow?.storage_path, user.id, MAX_ANALYSIS_VIDEO_BYTES);
+  const videoData = await loadBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version, MAX_ANALYSIS_VIDEO_BYTES);
   if (videoData.status !== "ok") {
     console.error("[analyze-swing] full swing requires video:", videoData.status);
     return await videoLoadRefused(analysisId, user.id, claimId, videoData.status);
@@ -1397,7 +1401,7 @@ async function videoLoadRefused(
   if (!(await releaseUndispatchedClaimAsFailed({ analysisId, userId: authenticatedUserId, claimId }))) {
     return inProgressResponse();
   }
-  if (UNUSABLE_VIDEO_LOADS.has(loadStatus)) {
+  if (requiresNewSwingUpload(loadStatus)) {
     return NextResponse.json({ error: VIDEO_UNUSABLE_COPY, status: VIDEO_UNUSABLE_STATUS }, { status: 422 });
   }
   return NextResponse.json({ error: FULL_SWING_UNAVAILABLE_COPY }, { status: 503 });

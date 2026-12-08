@@ -495,7 +495,7 @@ export const UPLOAD_FINALIZED_STATUS = "uploaded";
 
 /** The exact `swing_videos` columns finalization reads to decide idempotency. */
 export const FINALIZE_ROW_COLUMNS =
-  "id, user_id, storage_path, video_url, file_size, mime_type, status, created_at, original_filename, trim_start, trim_end";
+  "id, user_id, storage_path, video_url, file_size, mime_type, storage_version, status, created_at, original_filename, trim_start, trim_end";
 
 /** Postgres unique-violation code. The only error that means "someone won a race". */
 export const PG_UNIQUE_VIOLATION = "23505";
@@ -514,6 +514,7 @@ export function isCanonicalFinalizedRow(
     user_id?: unknown;
     storage_path?: unknown;
     video_url?: unknown;
+    storage_version?: unknown;
     file_size?: unknown;
     mime_type?: unknown;
     status?: unknown;
@@ -527,6 +528,7 @@ export function isCanonicalFinalizedRow(
     objectPath: string;
     fileSize: number;
     contentType: UploadMimeType;
+    storageVersion: string;
     /** P2: compared only when the request carried clip metadata. */
     metadata?: UploadClipMetadata;
   },
@@ -537,6 +539,7 @@ export function isCanonicalFinalizedRow(
     row.user_id === expected.userId &&
     row.storage_path === expected.objectPath &&
     row.video_url === expected.objectPath &&
+    row.storage_version === expected.storageVersion &&
     Number(row.file_size) === expected.fileSize &&
     row.mime_type === expected.contentType &&
     row.status === UPLOAD_FINALIZED_STATUS &&

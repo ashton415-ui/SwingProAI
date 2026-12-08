@@ -211,10 +211,12 @@ decisions.
 
 ## Hosted-worker preconditions (not met by slice 1; each needs its own decision)
 
-- **Video source:** the hosted `WorkerVideoSource` must take the key from `acquire_analysis_job` only, parse it with
-  `parseOwnedSwingVideoPath` for the job's owner, and re-check the object's size and content type at download. Finalize's
-  size and type proof is time-of-check only: the owner's Storage policies let a golfer replace the object behind a
-  finalized key (the effect stays within that golfer's own analysis).
+- **Full-swing media binding.** Apply the media-binding migration before starting a build that reads `storage_version`.
+  Retire workers and synchronous handlers that predate the check before enabling real dispatch. Finalization captures
+  the private Storage object's version. Both full-swing paths compare it with Storage info and use the matching strong
+  ETag on the signed download, then verify the response tag, byte count and Storage version after the body arrives. Configure the worker's `storage` option with
+  its approved scoped client. Existing completed reports stay readable. A historical upload without a binding requires a
+  fresh upload for real inference. Verify these behaviors on the destination's actual Storage implementation before rollout.
 - **Long loads:** the worker sends no heartbeat between acquire and the dispatch mark, so a video load longer than the
   900 s lease is fenced at the mark, and a takeover does not count toward `max_requeues`. Heartbeat during the load or
   bound its time, and count takeovers, before a hosted worker runs.

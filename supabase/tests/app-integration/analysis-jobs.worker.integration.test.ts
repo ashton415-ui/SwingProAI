@@ -19,7 +19,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
-import { runWorkerOnce, classifyStalledJobs, type HeartbeatScheduler, type WorkerVideoSource, type WorkerRpc } from "@/lib/analysis-job-worker";
+import { runWorkerOnce, classifyStalledJobs, type HeartbeatScheduler, type WorkerRpc } from "@/lib/analysis-job-worker";
 import { createSyntheticFullSwingAdapter, syntheticFullSwingResponse, SYNTHETIC_RESULT_LABEL } from "@/lib/analysis-provider-adapter";
 import { toStoredFullSwingResult, validateFullSwingModelResponse } from "@/lib/full-swing-analysis-contract";
 import { admin, cleanupFixtures, createAnalysis, createGolfer, row, type Golfer } from "./ent1d-fixtures";
@@ -30,15 +30,11 @@ import {
   createUntrackedGolfer, cleanupUntracked, ageUnknown, until, someoneWaitsOnLock, sessionSleeping, sessionWaitsOnLock,
 } from "./analysis-jobs-harness";
 
-const video: WorkerVideoSource = {
-  async load(job) {
-    if (!job.storagePath.startsWith(`${job.userId}/`)) return { status: "unusable" };
-    const r = await admin.storage.from("swing-videos").download(job.storagePath);
-    if (r.error || !r.data) return { status: "unusable" };
-    return { status: "ok", bytes: await r.data.arrayBuffer(), mimeType: "video/mp4" };
-  },
-};
-const transientVideo: WorkerVideoSource = { load: async () => ({ status: "transient" }) };
+const storage = admin;
+const transientStorage = { storage: { from: () => ({
+  info: async () => ({ data: null, error: { status: 503 } }),
+  createSignedUrl: async () => ({ data: null, error: { status: 503 } }),
+}) } };
 
 /** A heartbeat scheduler the test drives by hand (no timer; the lease ages only when the test says so). */
 function manualScheduler() {
@@ -83,7 +79,7 @@ describe("the happy path", () => {
     queueMode();
     const { analysisId, jobId } = await queued(golfer, { spineAngle: 31, tempoRatio: "3:1" });
     const adapter = createSyntheticFullSwingAdapter();
-    const tick = await runWorkerOnce({ workerId: "w1", rpc: workerRpc(), adapter, video });
+    const tick = await runWorkerOnce({ workerId: "w1", rpc: workerRpc(), adapter, storage });
     expect(tick).toEqual({ kind: "completed", jobId, outcome: "completed" });
     expect(adapter.calls()).toBe(1);
     const stored = await row(analysisId);
@@ -99,14 +95,14 @@ describe("the happy path", () => {
     expect(l.dispatched_at).not.toBeNull();
     expect(dispatchCount(jobId)).toBe(1);
     expect(readStateAs(golfer.id, analysisId)).toMatchObject({ execution: "complete", attempt: { id: jobId, state: "complete" } });
-    expect(await runWorkerOnce({ workerId: "w1", rpc: workerRpc(), adapter, video })).toEqual({ kind: "idle" });
+    expect(await runWorkerOnce({ workerId: "w1", rpc: workerRpc(), adapter, storage })).toEqual({ kind: "idle" });
     expect(adapter.calls()).toBe(1);
   });
 });
 
 describe("C1 — the adapter runs only on an acknowledged `dispatched` for the current attempt and claim", () => {
   const run = (fault: RpcFault, adapter = createSyntheticFullSwingAdapter(), extra: Partial<Parameters<typeof runWorkerOnce>[0]> = {}) =>
-    runWorkerOnce({ workerId: "c1", rpc: workerRpc(fault), adapter, video, scheduler: manualScheduler().scheduler, ...extra }).then((t) => ({ t, adapter }));
+    runWorkerOnce({ workerId: "c1", rpc: workerRpc(fault), adapter, storage, scheduler: manualScheduler().scheduler, ...extra }).then((t) => ({ t, adapter }));
 
   it("policy hold (dispatch switched off, or the adapter no longer matches the mode) between acquire and mark: 0 calls, policy requeue (17)", async () => {
     queueMode();
@@ -189,7 +185,7 @@ describe("C1 — the adapter runs only on an acknowledged `dispatched` for the c
     expect(callAs("analysis_worker", "acquire_analysis_job", { p_worker: "x", p_adapter: "synthetic" })).toBeNull();
     ageClaim(analysisId, 1000);
     const second = createSyntheticFullSwingAdapter();
-    expect(await runWorkerOnce({ workerId: "c1b", rpc: workerRpc(), adapter: second, video })).toEqual({ kind: "completed", jobId, outcome: "completed" });
+    expect(await runWorkerOnce({ workerId: "c1b", rpc: workerRpc(), adapter: second, storage })).toEqual({ kind: "completed", jobId, outcome: "completed" });
     expect(second.calls()).toBe(1);
     expect(dispatchCount(jobId)).toBe(1);
     expect(jobsOf(b.analysisId)[0].state).toBe("queued");
@@ -257,7 +253,7 @@ describe("C2 — a dispatched attempt keeps its slot until a known outcome", () 
     const g = gate();
     const hb = manualScheduler();
     const adapterA = createSyntheticFullSwingAdapter({ gate: g.wait });
-    const workerA = runWorkerOnce({ workerId: "A", rpc: workerRpc(), adapter: adapterA, video, scheduler: hb.scheduler });
+    const workerA = runWorkerOnce({ workerId: "A", rpc: workerRpc(), adapter: adapterA, storage, scheduler: hb.scheduler });
     await new Promise((r) => setTimeout(r, 50));
     for (let i = 0; i < 100 && adapterA.calls() === 0; i++) await new Promise((r) => setTimeout(r, 100));
     expect(adapterA.calls()).toBe(1);
@@ -281,7 +277,7 @@ describe("C2 — a dispatched attempt keeps its slot until a known outcome", () 
     expect(JSON.stringify([analysisRow(a.analysisId), jobsOf(a.analysisId), ledgerOfJob(a.jobId)])).toBe(settled);
     expect(liveSlots()).toBe(0);
     const adapterB = createSyntheticFullSwingAdapter();
-    expect(await runWorkerOnce({ workerId: "B", rpc: workerRpc(), adapter: adapterB, video })).toEqual({ kind: "completed", jobId: b.jobId, outcome: "completed" });
+    expect(await runWorkerOnce({ workerId: "B", rpc: workerRpc(), adapter: adapterB, storage })).toEqual({ kind: "completed", jobId: b.jobId, outcome: "completed" });
     expect(adapterA.calls() + adapterB.calls()).toBe(2);
     expect(Number(psql(`select count(*) from public.analysis_spend_ledger where job_id in (${lit(a.jobId, "uuid")}, ${lit(b.jobId, "uuid")}) and state = 'charged';`, "postgres"))).toBe(2);
   });
@@ -292,7 +288,7 @@ describe("C2 — a dispatched attempt keeps its slot until a known outcome", () 
     const g = gate();
     const hb = manualScheduler();
     const adapter = createSyntheticFullSwingAdapter({ gate: g.wait });
-    const worker = runWorkerOnce({ workerId: "R", rpc: workerRpc(), adapter, video, scheduler: hb.scheduler });
+    const worker = runWorkerOnce({ workerId: "R", rpc: workerRpc(), adapter, storage, scheduler: hb.scheduler });
     for (let i = 0; i < 100 && adapter.calls() === 0; i++) await new Promise((r) => setTimeout(r, 100));
     ageClaim(a.analysisId, 2000);
     await classifyStalledJobs(workerRpc());
@@ -332,7 +328,7 @@ describe("C3 — spend and held capacity survive deletion; windows are determini
     const a = await queued(x);
     const g = gate();
     const adapter = createSyntheticFullSwingAdapter({ gate: g.wait });
-    const worker = runWorkerOnce({ workerId: "X", rpc: workerRpc(), adapter, video, scheduler: manualScheduler().scheduler });
+    const worker = runWorkerOnce({ workerId: "X", rpc: workerRpc(), adapter, storage, scheduler: manualScheduler().scheduler });
     for (let i = 0; i < 100 && adapter.calls() === 0; i++) await new Promise((r) => setTimeout(r, 100));
     const before = Number(psql("select coalesce(sum(units),0) from public.analysis_spend_ledger where state in ('dispatched','held','charged') and dispatched_at > now() - interval '24 hours';", "postgres"));
     expect((await admin.auth.admin.deleteUser(x.id)).error).toBeNull();
@@ -355,7 +351,7 @@ describe("C3 — spend and held capacity survive deletion; windows are determini
     queueMode({ max_concurrent_dispatch: 1 });
     const x = await createUntrackedGolfer("par");
     const a = await queued(x);
-    const { t } = await runWorkerOnce({ workerId: "X", rpc: workerRpc((fn) => (fn === "mark_job_dispatched" ? "lose_after_commit" : "pass")), adapter: createSyntheticFullSwingAdapter(), video }).then((t) => ({ t }));
+    const { t } = await runWorkerOnce({ workerId: "X", rpc: workerRpc((fn) => (fn === "mark_job_dispatched" ? "lose_after_commit" : "pass")), adapter: createSyntheticFullSwingAdapter(), storage }).then((t) => ({ t }));
     expect(t.kind).toBe("dispatch_uncertain");
     expect((await admin.auth.admin.deleteUser(x.id)).error).toBeNull();
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "held" });
@@ -369,7 +365,7 @@ describe("C3 — spend and held capacity survive deletion; windows are determini
     const x = await createGolfer("par");
     queueMode({ per_user_daily_units: 1 });
     const a = await queued(x);
-    expect((await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), video })).kind).toBe("completed");
+    expect((await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), storage })).kind).toBe("completed");
     expect((await admin.from("swing_analysis").delete().eq("id", a.analysisId)).error).toBeNull();
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "charged" });
     const next = await createAnalysis(x, "full_swing", { upload: true });
@@ -389,13 +385,13 @@ describe("C3 — spend and held capacity survive deletion; windows are determini
     expect(admitSql(x.id, third)).toMatchObject({ disposition: "limit_reached", reason: "units" }); // old reservations still count
     setControl({ dispatch_enabled: true, per_user_daily_units: 1 });
     const adapter = createSyntheticFullSwingAdapter();
-    expect(await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter, video })).toMatchObject({ kind: "completed", jobId: j1.jobId });
-    expect(await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter, video })).toMatchObject({ kind: "requeued", jobId: j2.jobId, policy: true });
+    expect(await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter, storage })).toMatchObject({ kind: "completed", jobId: j1.jobId });
+    expect(await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter, storage })).toMatchObject({ kind: "requeued", jobId: j2.jobId, policy: true });
     expect(adapter.calls()).toBe(1);
     expect(jobsOf(j2.analysisId)[0]).toMatchObject({ state: "queued", requeue_count: 0 });
     ageLedger(j1.jobId, 25 * 3600);
     ageJob(j2.jobId, 120);
-    expect(await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter, video })).toMatchObject({ kind: "completed", jobId: j2.jobId });
+    expect(await runWorkerOnce({ workerId: "w", rpc: workerRpc(), adapter, storage })).toMatchObject({ kind: "completed", jobId: j2.jobId });
     expect(adapter.calls()).toBe(2);
   });
 
@@ -410,7 +406,7 @@ describe("C3 — spend and held capacity survive deletion; windows are determini
     const t = await runWorkerOnce({ workerId: "w", rpc: workerRpc((fn) => {
       if (fn === "mark_job_dispatched") psql(`delete from auth.users where id = ${lit(x.id, "uuid")};`);
       return "pass";
-    }), adapter, video });
+    }), adapter, storage });
     expect(t).toEqual({ kind: "fenced", jobId: c.jobId, step: "mark" });
     expect(adapter.calls()).toBe(0);
     expect(ledgerOfJob(c.jobId)).toMatchObject({ state: "released", reason: "job_deleted" });
@@ -431,7 +427,7 @@ describe("matrix rows on the worker path", () => {
   it("a retry after a paid failure claims from failed with the kept lease (9)", async () => {
     queueMode();
     const a = await queued();
-    expect(await runWorkerOnce({ workerId: "p", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unusable" } }), video }))
+    expect(await runWorkerOnce({ workerId: "p", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unusable" } }), storage }))
       .toMatchObject({ kind: "failed", failure: "response_unusable" });
     const failed = analysisRow(a.analysisId)!;
     expect(failed.status).toBe("failed");
@@ -439,23 +435,23 @@ describe("matrix rows on the worker path", () => {
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "charged", reason: "response_unusable" });
     const retry = admitSql(golfer.id, a.analysisId, true, a.jobId);
     expect(retry).toMatchObject({ disposition: "created", attempt: { generation: 2 } });
-    expect(await runWorkerOnce({ workerId: "p", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), video })).toMatchObject({ kind: "completed", jobId: attemptOf(retry) });
+    expect(await runWorkerOnce({ workerId: "p", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), storage })).toMatchObject({ kind: "completed", jobId: attemptOf(retry) });
   });
 
   it("repeated transient storage errors back off without blocking the queue, then exhaust (13)", async () => {
     queueMode({ max_requeues: 2 });
     const a = await queued();
     const adapter = createSyntheticFullSwingAdapter();
-    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, video: transientVideo })).toMatchObject({ kind: "requeued", policy: false });
+    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, storage: transientStorage })).toMatchObject({ kind: "requeued", policy: false });
     const j = jobsOf(a.analysisId)[0];
     expect(j).toMatchObject({ state: "queued", requeue_count: 1 });
     expect(Date.parse(String(j.available_at))).toBeGreaterThan(Date.now() + 20_000);
     const b = await queued(await createGolfer("par"));
-    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, video })).toMatchObject({ kind: "completed", jobId: b.jobId }); // no head-blocking
+    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, storage })).toMatchObject({ kind: "completed", jobId: b.jobId }); // no head-blocking
     ageJob(a.jobId, 3600);
-    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, video: transientVideo })).toMatchObject({ kind: "requeued", outcome: "requeued" });
+    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, storage: transientStorage })).toMatchObject({ kind: "requeued", outcome: "requeued" });
     ageJob(a.jobId, 3600);
-    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, video: transientVideo })).toMatchObject({ kind: "requeued", outcome: "exhausted" });
+    expect(await runWorkerOnce({ workerId: "t", rpc: workerRpc(), adapter, storage: transientStorage })).toMatchObject({ kind: "requeued", outcome: "exhausted" });
     expect(jobsOf(a.analysisId)[0]).toMatchObject({ state: "failed_definite", failure_kind: "requeue_exhausted" });
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "released" });
     expect((await row(a.analysisId)).status).toBe("failed");
@@ -465,13 +461,13 @@ describe("matrix rows on the worker path", () => {
   it("a definite provider rejection releases the reservation (14); an unusable video fails before any dispatch", async () => {
     queueMode();
     const a = await queued();
-    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "rejected" } }), video }))
+    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "rejected" } }), storage }))
       .toMatchObject({ kind: "failed", failure: "provider_rejected", outcome: "failed" });
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "released", reason: "provider_rejected" });
     const missing = await createAnalysis(golfer, "full_swing", { upload: false });
     const m = admitSql(golfer.id, missing);
     const adapter = createSyntheticFullSwingAdapter();
-    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter, video })).toMatchObject({ kind: "failed", failure: "video_unusable" });
+    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter, storage })).toMatchObject({ kind: "failed", failure: "video_unusable" });
     expect(adapter.calls()).toBe(0);
     expect(ledgerOfJob(attemptOf(m))).toMatchObject({ state: "released", reason: "video_unusable" });
     expect(readStateAs(golfer.id, missing)).toMatchObject({ execution: "failed", attempt: { failureKind: "video_unusable" } });
@@ -480,7 +476,7 @@ describe("matrix rows on the worker path", () => {
   it("no definite answer marks the outcome unknown and holds the spend; the analysis is stalled", async () => {
     queueMode();
     const a = await queued();
-    expect(await runWorkerOnce({ workerId: "u", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unknown" } }), video }))
+    expect(await runWorkerOnce({ workerId: "u", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unknown" } }), storage }))
       .toMatchObject({ kind: "outcome_unknown", outcome: "held" });
     expect(jobsOf(a.analysisId)[0]).toMatchObject({ state: "outcome_unknown", outcome_unknown_source: "worker" });
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "held" });
@@ -518,7 +514,7 @@ describe("matrix rows on the worker path", () => {
     drainQueue();
     const b = await queued();
     const refusing: RpcFault = (fn) => (fn === "complete_analysis_job" ? { respond: "result_refused" } : "pass");
-    expect(await runWorkerOnce({ workerId: "b", rpc: workerRpc(refusing), adapter: createSyntheticFullSwingAdapter(), video }))
+    expect(await runWorkerOnce({ workerId: "b", rpc: workerRpc(refusing), adapter: createSyntheticFullSwingAdapter(), storage }))
       .toEqual({ kind: "failed", jobId: b.jobId, failure: "save_failed", outcome: "failed" });
     expect(ledgerOfJob(b.jobId)).toMatchObject({ state: "charged", reason: "save_failed" });
     expect(jobsOf(b.analysisId)[0]).toMatchObject({ state: "failed_definite", failure_kind: "save_failed" });
@@ -530,7 +526,7 @@ describe("matrix rows on the worker path", () => {
     const b = await queued(await createGolfer("par"));
     const g = gate();
     const adapter = createSyntheticFullSwingAdapter({ gate: g.wait });
-    const worker = runWorkerOnce({ workerId: "rb", rpc: workerRpc(), adapter, video, scheduler: manualScheduler().scheduler });
+    const worker = runWorkerOnce({ workerId: "rb", rpc: workerRpc(), adapter, storage, scheduler: manualScheduler().scheduler });
     for (let i = 0; i < 100 && adapter.calls() === 0; i++) await new Promise((r) => setTimeout(r, 100));
     setControl({ execution_mode_full_swing: "sync", admissions_enabled: false, dispatch_enabled: false });
     expect(admitSql(golfer.id, a.analysisId)).toMatchObject({ disposition: "replayed", attempt: { id: a.jobId, state: "processing" } });
@@ -580,19 +576,19 @@ describe("reviews 1: an expired holder never dispatches; reconciled attempts can
   it("an attempt reconciled by the operator can be retried by naming it (21)", async () => {
     queueMode();
     const a = await queued();
-    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unknown" } }), video })).toMatchObject({ kind: "outcome_unknown" });
+    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter({ outcome: { kind: "unknown" } }), storage })).toMatchObject({ kind: "outcome_unknown" });
     operator(`select public.reconcile_analysis_job(${lit(a.jobId, "uuid")}, 'released');`);
     expect(admitSql(golfer.id, a.analysisId)).toMatchObject({ disposition: "failed_observed", attempt: { id: a.jobId, state: "failed", failureKind: "not_finished" } });
     const retry = admitSql(golfer.id, a.analysisId, true, a.jobId);
     expect(retry).toMatchObject({ disposition: "created", attempt: { generation: 2 } });
-    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), video })).toMatchObject({ kind: "completed", jobId: attemptOf(retry) });
+    expect(await runWorkerOnce({ workerId: "r", rpc: workerRpc(), adapter: createSyntheticFullSwingAdapter(), storage })).toMatchObject({ kind: "completed", jobId: attemptOf(retry) });
   });
 
   it("a completion whose answer never arrived is retried once and lands", async () => {
     queueMode();
     const a = await queued();
     let dropped = 0;
-    const tick = await runWorkerOnce({ workerId: "c", rpc: workerRpc((fn) => (fn === "complete_analysis_job" && dropped++ === 0 ? "drop" : "pass")), adapter: createSyntheticFullSwingAdapter(), video });
+    const tick = await runWorkerOnce({ workerId: "c", rpc: workerRpc((fn) => (fn === "complete_analysis_job" && dropped++ === 0 ? "drop" : "pass")), adapter: createSyntheticFullSwingAdapter(), storage });
     expect(tick).toEqual({ kind: "completed", jobId: a.jobId, outcome: "completed" });
     expect(ledgerOfJob(a.jobId)).toMatchObject({ state: "charged" });
   });
@@ -638,7 +634,7 @@ describe("reviews 2: a committed completion whose answer was lost", () => {
     queueMode();
     const a = await queued();
     let n = 0;
-    const tick = await runWorkerOnce({ workerId: "lc", rpc: workerRpc((fn) => (fn === "complete_analysis_job" && n++ === 0 ? "lose_after_commit" : "pass")), adapter: createSyntheticFullSwingAdapter(), video });
+    const tick = await runWorkerOnce({ workerId: "lc", rpc: workerRpc((fn) => (fn === "complete_analysis_job" && n++ === 0 ? "lose_after_commit" : "pass")), adapter: createSyntheticFullSwingAdapter(), storage });
     expect(n).toBe(2);
     expect(tick).toEqual({ kind: "completed", jobId: a.jobId, outcome: "completed" });
     expect(jobsOf(a.analysisId)[0]).toMatchObject({ state: "succeeded" });

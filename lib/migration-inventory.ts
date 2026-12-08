@@ -275,6 +275,15 @@ export const COACH_LESSON_PLAN_CREATE_P13_FILENAME =
   "20261201120000_coach_lesson_plan_create.sql";
 
 /**
+ * Full-swing media binding: public.swing_videos.storage_version records the Supabase Storage version of the finalized object
+ * (a BEFORE INSERT OR UPDATE trigger binds the visible version and keeps it immutable); analysis_jobs_owner gains column
+ * SELECT(storage_version) only; acquire_analysis_job is replaced in place (owner, ACL and settings kept) to hand the bound
+ * version to the worker. Existing rows stay unbound.
+ */
+export const FULL_SWING_MEDIA_BINDING_FILENAME =
+  "20261206221500_full_swing_media_binding.sql";
+
+/**
  * Every approved checked-in migration filename, in timestamp order.
  * This is the closed-world set: anything on disk that is not listed here is a
  * failure, and anything listed here that is missing from disk is a failure.
@@ -314,6 +323,7 @@ export const APPROVED_MIGRATIONS: string[] = [
   ANALYSIS_JOBS_SEARCH_PATH_P7_FILENAME,
   SIGNUP_COACH_LINK_SEARCH_PATH_P8_FILENAME,
   COACH_LESSON_PLAN_CREATE_P13_FILENAME,
+  FULL_SWING_MEDIA_BINDING_FILENAME,
 ];
 
 /** The exact number of approved checked-in migrations. */

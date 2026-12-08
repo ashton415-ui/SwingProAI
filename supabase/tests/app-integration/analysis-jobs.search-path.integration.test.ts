@@ -11,6 +11,7 @@ import { outboundViolations } from "./ent1d-app-setup";
 import { psql, psqlTry } from "./analysis-jobs-harness";
 import {
   ENT1D_FUNCTIONS, M1_PIN, OWNER_FUNCTIONS, P7, P7_FUNCTIONS, TRUSTED, WORKER_FUNCTIONS, block, currentM1Postflight, expectedConfig,
+  M1, M1_SWING_VIDEOS_OWNER_READS, CURRENT_SWING_VIDEOS_OWNER_READS,
 } from "./analysis-jobs-search-path";
 
 afterAll(() => {
@@ -114,6 +115,36 @@ describe("M1's and P7's postflights on this stack", () => {
   it("M1's postflight, with only AJ-POST-4's pinned path switched to P7's, passes", () => {
     const r = psqlTry(`begin;\n${currentM1Postflight()}\nrollback;`, "postgres");
     expect(r.code, r.err).toBe(0);
+  });
+
+  it("the current-schema AJ-POST-24 accepts exactly the media binding's SELECT(storage_version) and fails closed on any other change to the owner role's swing_videos privileges", () => {
+    const pf = currentM1Postflight();
+    // the replayed postflight differs from M1's install-time bytes only in AJ-POST-4's three settings and this one set
+    expect(M1.split(M1_SWING_VIDEOS_OWNER_READS).length - 1).toBe(1);
+    expect(pf.split(CURRENT_SWING_VIDEOS_OWNER_READS).length - 1).toBe(1);
+    expect(pf).not.toContain(M1_SWING_VIDEOS_OWNER_READS);
+    expect(psql("select pg_catalog.has_column_privilege('analysis_jobs_owner', 'public.swing_videos', 'storage_version', 'SELECT');")).toBe("t");
+    const clean = psqlTry(`begin;\n${pf}\nrollback;`, "postgres");
+    expect(clean.code, clean.err).toBe(0);
+    // Each change fails closed at the first M1 check that covers it: AJ-POST-16's spot checks refuse a table-level read and a
+    // read of original_filename before AJ-POST-24's exact set is compared; every other change reaches AJ-POST-24.
+    const POST_24 = "AJ-POST-24: analysis_jobs_owner holds";
+    const POST_16 = "AJ-POST-16: analysis_jobs_owner does not hold exactly its column lists";
+    const cases: [string, string, string][] = [
+      ["the binding's read is missing", "revoke select (storage_version) on public.swing_videos from analysis_jobs_owner;", POST_24],
+      ["the binding's read is grantable", "grant select (storage_version) on public.swing_videos to analysis_jobs_owner with grant option;", POST_24],
+      ["a write on the bound column", "grant update (storage_version) on public.swing_videos to analysis_jobs_owner;", POST_24],
+      ["a read of a column outside AJ-POST-16's list", "grant select (mime_type) on public.swing_videos to analysis_jobs_owner;", POST_24],
+      ["a read of original_filename", "grant select (original_filename) on public.swing_videos to analysis_jobs_owner;", POST_16],
+      ["a table-level read", "grant select on public.swing_videos to analysis_jobs_owner;", POST_16],
+    ];
+    for (const [label, tamper, code] of cases) {
+      const r = psqlTry(`begin;\n${tamper}\n${pf}\nrollback;`);
+      expect(r.code, label).not.toBe(0);
+      expect(r.err, label).toContain(code);
+      if (code === POST_24) expect(r.err, label).toContain("on public.swing_videos");
+    }
+    expect(psql("select pg_catalog.has_column_privilege('analysis_jobs_owner', 'public.swing_videos', 'original_filename', 'SELECT');")).toBe("f");
   });
 
   it("P7's postflight passes, and fails closed on a reverted helper, an extra worker grant, a kept SET membership or a reverted ENT-1D helper", () => {

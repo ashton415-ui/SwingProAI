@@ -1,4 +1,8 @@
 import "server-only";
+import {
+  isStorageVersion, loadBoundSwingVideo, MAX_ANALYSIS_VIDEO_BYTES, requiresNewSwingUpload,
+  type BoundSwingVideoStorageClient,
+} from "@/lib/swing-video-source";
 import { validateFullSwingModelResponse, toStoredFullSwingResult } from "@/lib/full-swing-analysis-contract";
 import { sanitizeClientMetrics, type ClientMetrics } from "@/lib/analysis-metrics-validation";
 import type { AnalysisProviderAdapter } from "@/lib/analysis-provider-adapter";
@@ -52,6 +56,7 @@ export interface AcquiredJob {
   readonly claimId: string;
   readonly recovered: boolean;
   readonly storagePath: string;
+  readonly storageVersion: string | null;
   readonly clientMetrics: unknown;
 }
 
@@ -79,7 +84,10 @@ export interface WorkerOptions {
   readonly workerId: string;
   readonly rpc: WorkerRpc;
   readonly adapter: AnalysisProviderAdapter;
-  readonly video: WorkerVideoSource;
+  /** Session scoped for reading this job's media. Required for bound uploads and every real dispatch. */
+  readonly storage?: BoundSwingVideoStorageClient;
+  /** Legacy synthetic fixtures only. This source cannot feed a real adapter. */
+  readonly video?: WorkerVideoSource;
   readonly heartbeatMs?: number;
   readonly scheduler?: HeartbeatScheduler;
   /** SIGTERM: stop acquiring; never call the provider after it is set. */
@@ -118,6 +126,7 @@ export function parseAcquiredJob(data: unknown): AcquiredJob | null {
     claimId: r.claimId as string,
     recovered: r.recovered === true,
     storagePath: r.storagePath,
+    storageVersion: isStorageVersion(r.storageVersion) ? r.storageVersion : null,
     clientMetrics: r.clientMetrics ?? null,
   };
 }
@@ -173,7 +182,16 @@ export async function runWorkerOnce(options: WorkerOptions): Promise<WorkerTick>
   // 2. the video, resolved now from the canonical source
   let video: VideoLoad;
   try {
-    video = await options.video.load(job);
+    if (options.storage || job.storageVersion !== null || adapter.providerMode === "real") {
+      if (job.storageVersion === null) return fail("video_unusable");
+      if (!options.storage) return requeue(false);
+      const bound = await loadBoundSwingVideo(options.storage, job.storagePath, job.userId, job.storageVersion, MAX_ANALYSIS_VIDEO_BYTES);
+      if (bound.status !== "ok") return requiresNewSwingUpload(bound.status) ? fail("video_unusable") : requeue(false);
+      video = { status: "ok", bytes: bound.buffer, mimeType: bound.mimeType };
+    } else {
+      if (!options.video) return requeue(false);
+      video = await options.video.load(job);
+    }
   } catch {
     video = { status: "transient" };
   }
