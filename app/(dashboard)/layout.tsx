@@ -152,8 +152,12 @@ export default async function DashboardLayout({ children }: { children: React.Re
         endSessionLineage={endSessionLineage}
       />
 
+      {/* The offsets match the navigation's bars (MobileDashboardNavigation): the top bar is 3.5rem from 220px and 6rem below
+          (two rows), the phone tab bar 4rem from 256px and 5.5rem below (3 + 2 tabs), each plus its safe-area inset. On short
+          phone screens the top bar scrolls with the page instead of staying fixed; it still occupies the same space at the
+          top, so these offsets are the same in both modes. */}
       <main
-        className="flex-1 min-w-0 min-h-screen pt-[calc(3.5rem+env(safe-area-inset-top))] pb-[calc(4rem+env(safe-area-inset-bottom))] md:ml-16 md:pb-[env(safe-area-inset-bottom)] lg:ml-64 lg:pt-0 lg:pb-0"
+        className="flex-1 min-w-0 min-h-screen [--shell-header:6rem] min-[220px]:[--shell-header:3.5rem] [--shell-nav:5.5rem] min-[256px]:[--shell-nav:4rem] pt-[calc(var(--shell-header)+env(safe-area-inset-top))] pb-[calc(var(--shell-nav)+env(safe-area-inset-bottom))] md:ml-16 md:pb-[env(safe-area-inset-bottom)] lg:ml-64 lg:pt-0 lg:pb-0"
       >
         {/* A3: the pages below send their requests only as the account this layout was rendered for (no token); the
             boundary above provides that account (RenderedSessionProvider) */}

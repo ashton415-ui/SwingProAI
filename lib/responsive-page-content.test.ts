@@ -1288,6 +1288,132 @@ describe("Progress Hub — phone telemetry renderer and desktop table", () => {
 });
 
 // ============================================================================
+// AG-WEB-READY-10-P20. Progress Hub at 200% zoom (160 and 195 CSS px wide)
+// ============================================================================
+//
+// At 160x284 and 195x422 CSS px the heading's widest word ("Progress", 205px at 36px) ran past the page margin, Analyze Swing
+// and the history heading clipped, the stat-card label icons were squeezed to nothing, Try again lost its icon, and the phone
+// history records overlapped (195-220px) or clipped (160px); Filter's icon was squeezed at every phone width up to about 370px.
+// The fixes are narrow-width variants: from 281px wide the heading keeps its 36px size (its line height is now 1.1, 39.6px,
+// against text-4xl's 40px), and the other layout changes take effect below 320px, 256px or 220px. The icon rules (stat cards,
+// Analyze Swing, Try again, Filter), the history heading's growth and Analyze Swing's centring hold at every width but change
+// nothing while a label fits on one line or a row has room. The work order's browser evidence measures the painted text
+// (whole, italic edge inside the page, icons whole and beside their labels, no avoidable mid-word breaks) at every listed
+// width; these checks keep the source protections and the preserved structure.
+
+/** the class tokens of the first opening tag matching `open` in `source` (a JSX className="…" string) */
+function jsxClassTokens(source: string, open: RegExp, what: string): string[] {
+  const tag = open.exec(source);
+  expect(tag, `${PROGRESS_HUB_FILE}: ${what} not found`).not.toBeNull();
+  const cls = tag![0].match(/className="([^"]*)"/);
+  expect(cls, `${PROGRESS_HUB_FILE}: ${what} has no className`).not.toBeNull();
+  return cls![1].split(/\s+/).filter(Boolean);
+}
+
+describe("AG-WEB-READY-10-P20 — Progress Hub at 200% zoom", () => {
+  const source = readSource(PROGRESS_HUB_FILE);
+
+  it("the heading keeps its id, focus target and words, and sizes to fit the page margins on narrow screens", () => {
+    expect(source).toContain('<h1 id="progress-hub-heading" tabIndex={-1} className=');
+    const h1 = jsxClassTokens(source, /<h1 id="progress-hub-heading"[^>]*>/, "the Progress Hub heading");
+    expect(source).toMatch(/<h1 id="progress-hub-heading"[^>]*>\s*Progress Hub\s*<\/h1>/);
+    const clamp = h1.find((c) => c.startsWith("text-[length:clamp("));
+    expect(clamp, "a fluid size, not a fixed one, below md").toBe("text-[length:clamp(1.125rem,calc((100vw-4.0625rem)/6),2.25rem)]");
+    // the cap is the previous text-4xl (2.25rem), so ordinary phones are unchanged; md and wider keep text-5xl
+    expect(h1).toEqual(expect.arrayContaining(["md:text-5xl", "italic", "font-black", "tracking-tighter", "uppercase", "focus:outline-none"]));
+    expect(h1.filter((c) => /^text-(xs|sm|base|lg|xl|\dxl)$/.test(c))).toEqual([]);
+    // the width the formula subtracts (4.0625rem) is the page wrapper's horizontal padding (px-6 on each side, 3rem) plus a
+    // classic scrollbar (1.0625rem, 17px), which 100vw includes on desktop browsers
+    expect((source.match(/<div className="max-w-7xl mx-auto px-6 py-10">/g) ?? []).length).toBe(2);
+    // the heading is never clipped or cut short to make it fit
+    expect(h1.filter((c) => /^(truncate|overflow-|text-ellipsis|line-clamp-|whitespace-nowrap|max-w-)/.test(c))).toEqual([]);
+  });
+
+  it("the subtitle and Analyze Swing keep their copy, route and 44px height; Analyze Swing centres its content and narrows below 256px", () => {
+    expect(source).toMatch(/<p className="text-\[10px\] font-bold uppercase tracking-\[0\.2em\] text-gray-500 mt-1">/);
+    const header = source.slice(source.indexOf("function ProgressHubHeader()"));
+    expect(header).toMatch(/^function ProgressHubHeader\(\)/);
+    const analyze = jsxClassTokens(header, /<Link\s+href="\/analyze"\s+className="[^"]*"/, "Analyze Swing in the heading row");
+    expect(analyze).toEqual(expect.arrayContaining(["min-h-11", "px-3", "min-[256px]:px-6", "py-3", "flex", "items-center", "justify-center"]));
+    // the target icon keeps its 14px when the label wraps at 200% zoom (the icon element itself is pinned unchanged), and the
+    // wrapped label's lines start beside the icon rather than being centred away from it
+    expect(analyze).toContain("[&>svg]:shrink-0");
+    expect(analyze).not.toContain("text-center");
+    expect(source).toMatch(/<Target size=\{14\} \/>\s*Analyze Swing\s*<\/Link>/);
+  });
+
+  it("the stat cards keep their small label icons whole at every width (they never shrink beside a wrapping label)", () => {
+    for (const icon of ["Trophy", "TrendingUp", "Activity"]) expect(source).toContain(`<${icon} size={10} className="shrink-0" />`);
+    expect(source).toContain('<Trophy className="w-24 h-24 text-golf-green" />'); // the decorative background trophy is unchanged
+  });
+
+  it("Filter never shrinks and moves under the history heading only when it cannot fit beside it; the row narrows its padding below 320px and the decorative icon is left out below 256px", () => {
+    const head = jsxClassTokens(source, /<div className="px-3 min-\[320px\]:px-8 py-6 border-b[^"]*"/, "the history heading row");
+    expect(head).toEqual(expect.arrayContaining(["flex", "flex-wrap", "items-center", "justify-between", "gap-x-3", "gap-y-1"]));
+    // no breakpoint forces one row: a row that cannot hold both wraps instead of squeezing Filter or pushing it past the card
+    expect(head.some((c) => /flex-nowrap$/.test(c))).toBe(false);
+    // the heading grows from zero, so the row wraps only when its longest word plus Filter no longer fit
+    expect(source).toMatch(/<h3 className="flex-1 text-\[10px\] font-black italic tracking-widest text-white uppercase flex items-center gap-2">\s*<Zap /);
+    // the decorative icon appears only from 256px, where the heading's longest word, the icon and Filter fit on one row
+    expect(source).toContain('<Zap size={12} className="text-golf-green hidden min-[256px]:block shrink-0" />');
+    expect(source).toMatch(/Recent Telemetry Logs\s*<\/h3>/);
+    // the Filter control keeps its 44px target and never shrinks; below 320px, where the row's padding is 12px, it reaches only
+    // 8px into that padding so its focus ring stays inside the card's clipping edge (the base's 12px from 320px)
+    expect(source).toMatch(/<button type="button" className="inline-flex items-center justify-center gap-2 min-h-11 min-w-11 shrink-0 px-3 -mr-2 min-\[320px\]:-mr-3 rounded-xl /);
+    expect(source).toMatch(/<Filter size=\{12\} \/>\s*Filter\s*<\/button>/);
+  });
+
+  it("a phone history record never overlaps: the status wraps under the timestamp when needed and the fields stack below 320px", () => {
+    const list = isolateProgressHubMobileList(source);
+    expect(list).toMatch(/className="block px-3 min-\[256px\]:px-5 py-4 /);
+    expect(list).toContain('<div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-3">');
+    // below 320px a wrapped status is left-aligned like the stacked fields; from 320px it keeps to the right edge, as on one row
+    // (AG-WEB-READY-10-P20-A1: and it is never wider than the record)
+    expect(list).toContain('<div className="shrink-0 max-w-full text-left min-[320px]:text-right min-[320px]:ml-auto">');
+    // three columns only from 320px, the base layout at ordinary phone widths (ordinary club names fit their column; a single
+    // word wider than a third of the record still breaks inside its column there, as on the base); below 320px the fields
+    // stack, so a word as wide as the record fits on its own line
+    expect(list).toContain('<div className="grid grid-cols-1 min-[320px]:grid-cols-3 gap-3 mt-4">');
+    expect(list).not.toMatch(/"grid grid-cols-3 /);
+  });
+
+  it("AG-WEB-READY-10-P20-A1: a long status (\"Not analyzed yet\", \"Status unavailable\") wraps between whole words inside the record at 200% zoom; its type is unchanged", () => {
+    const list = isolateProgressHubMobileList(source);
+    const chip = list.match(/<p className="[^"]*">Status<\/p>\s*<span className="([^"]*)">/)?.[1]?.split(/\s+/) ?? [];
+    // capped at the record's width (the record is 86px wide inside at 160px), so the chip wraps between words instead of
+    // running past the card's clipping edge; a word that still cannot fit breaks rather than being cut off
+    expect(chip).toEqual(expect.arrayContaining(["inline-block", "max-w-full", "break-words", "py-1", "border", "border-white/5", "bg-white/5", "text-gray-600"]));
+    // below 220px the side padding is 4px and the letter-spacing the tab bar's narrow one, so every status word the resolver
+    // returns stays whole (the widest, "Interrupted" and "unavailable", measure about 74px and 73px there in the fallback face,
+    // against 76px of room); from 220px the base's 12px padding and widest letter-spacing
+    expect(chip).toEqual(expect.arrayContaining(["px-1", "min-[220px]:px-3", "tracking-wide", "min-[220px]:tracking-widest"]));
+    expect(chip.filter((c) => /^(px-|tracking-)/.test(c.split(":").pop()!)).sort()).toEqual(["min-[220px]:px-3", "min-[220px]:tracking-widest", "px-1", "tracking-wide"].sort());
+    // rounded-xl keeps wrapped lines inside the corners; on one line (23.5px tall) it draws the same curve as rounded-full;
+    // wrapped lines are centred in the chip (a single line fills its chip, so it is unchanged)
+    expect(chip).toContain("rounded-xl");
+    expect(chip).not.toContain("rounded-full");
+    expect(chip).toContain("text-center");
+    // the same 9px black uppercase type: nothing smaller, no truncation, no single-line forcing or scrolling
+    expect(chip).toEqual(expect.arrayContaining(["text-[9px]", "font-black", "uppercase"]));
+    expect(chip.filter((c) => /^(truncate|text-ellipsis|text-clip|whitespace-|overflow-|line-clamp|text-\[[0-8](\.\d+)?px\]|text-xs)/.test(c.split(":").pop()!))).toEqual([]);
+    expect(list).toMatch(/border border-white\/5">\s*\{jobLabel\(swing\) \?\? swing\.status \?\? "pending"\}\s*<\/span>/);
+  });
+
+  it("the load-error panel's icon sits above the message below 220px and Try again keeps its icon; retry and focus handoff are unchanged", () => {
+    const panel = readSource("components/dashboard/ProgressHubLoadError.tsx");
+    expect(panel).toContain('rounded-4xl px-3 min-[220px]:px-6 py-5 mb-10');
+    expect(panel).toContain('<div key={failures} role="alert" className="flex flex-col min-[220px]:flex-row items-start gap-2 min-[220px]:gap-3 flex-1 min-w-0">');
+    expect(panel).toContain('className="text-red-400 shrink-0 mt-0.5" aria-hidden="true"');
+    expect(panel).toContain('document.getElementById("progress-hub-heading")?.focus();');
+    expect(panel).toContain("startTransition(() => router.refresh());");
+    // Try again keeps its icon whole: the icon never shrinks, and the label wraps between its words when the panel is narrow,
+    // its lines starting beside the icon
+    expect(panel).toMatch(/onClick=\{retry\}[\s\S]*className="shrink-0 inline-flex items-center justify-center gap-2 \[&>svg\]:shrink-0 text-left min-h-11 min-w-11 px-1\.5 min-\[220px\]:px-5 /);
+    expect(panel).toContain('<RotateCcw size={14} aria-hidden="true" />');
+  });
+});
+
+// ============================================================================
 // Telemetry swing estimates — narrow-screen containment (RW3-S1, S6-R1)
 // ============================================================================
 //

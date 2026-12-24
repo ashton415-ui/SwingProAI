@@ -48,9 +48,11 @@ export default function ProgressHubLoadError() {
   }
 
   return (
-    <div className="flex flex-col sm:flex-row sm:items-center gap-4 bg-red-500/10 border border-red-500/20 rounded-4xl px-6 py-5 mb-10">
-      {/* keyed on the failure count so each new failure is announced again */}
-      <div key={failures} role="alert" className="flex items-start gap-3 flex-1 min-w-0">
+    <div className="flex flex-col sm:flex-row sm:items-center gap-4 bg-red-500/10 border border-red-500/20 rounded-4xl px-3 min-[220px]:px-6 py-5 mb-10">
+      {/* keyed on the failure count so each new failure is announced again; below 220px the icon sits above the text so
+          each word of the message fits whole, and the panel and Try again narrow their padding; the button's icon never
+          shrinks (its label wraps between words instead when the panel is narrow, its lines beside the icon) */}
+      <div key={failures} role="alert" className="flex flex-col min-[220px]:flex-row items-start gap-2 min-[220px]:gap-3 flex-1 min-w-0">
         <AlertTriangle size={16} className="text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
         <div className="min-w-0">
           <h2 className="text-sm font-black text-red-300">{COPY.title}</h2>
@@ -63,7 +65,7 @@ export default function ProgressHubLoadError() {
         type="button"
         onClick={retry}
         aria-disabled={isPending}
-        className="shrink-0 inline-flex items-center justify-center gap-2 min-h-11 min-w-11 px-5 rounded-2xl border border-white/15 bg-white/5 text-white font-black text-[10px] uppercase tracking-widest transition-colors hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-golf-green aria-disabled:cursor-wait aria-disabled:opacity-60"
+        className="shrink-0 inline-flex items-center justify-center gap-2 [&>svg]:shrink-0 text-left min-h-11 min-w-11 px-1.5 min-[220px]:px-5 rounded-2xl border border-white/15 bg-white/5 text-white font-black text-[10px] uppercase tracking-widest transition-colors hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-golf-green aria-disabled:cursor-wait aria-disabled:opacity-60"
       >
         {isPending ? (
           <>

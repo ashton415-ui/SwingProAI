@@ -122,7 +122,7 @@ describe("[guard] 08-P1 static contract of the final source", () => {
   it("[guard] session, auth, Goals and layout bytes the order keeps unchanged are byte-identical to HEAD f9c03896", () => {
     const pinned: Record<string, string> = {
       "components/navigation/SessionKeeper.tsx": "e47b2f1d082c6943ddec7207caf9d562b6b7e84c12b78f72cb5a2d4910c8d42d", // AG-WEB-READY-10-P18 bytes (from 8316294d…): the keeper follows up a recoverable refresh failure instead of waiting out the spacing
-      "app/(dashboard)/layout.tsx": "44ab5fb5c157bf0d1e92845e7734db89f58dd9bcff34ea7f4a243f66c8c0c952", // AG-WEB-READY-10-P18 bytes (from 86dd3138…): the account label is the first nonblank of display name, full name, verified email
+      "app/(dashboard)/layout.tsx": "10a147b04e3ad76b20f01a3e2bc48c8e857c8aef9c07b960b33ec08de3b4a6d5", // AG-WEB-READY-10-P20 bytes (from 44ab5fb5…, owner-approved re-pin): only <main>'s spacing changed, its offsets set from the bars' sizes plus the safe-area insets; account label, role, session boundary and desktop sidebar unchanged
       "app/(dashboard)/goals/GoalsForm.tsx": "62e86409eacb8e3307062bf53d2e6f71350bbc804fc8a12a511ceff851c9e35c",
       "app/(dashboard)/goals/actions.ts": "ee8df27856a4a06717bde7dfc4204155f19a9409c90620fca94915ddb0af1349",
       "app/(dashboard)/goals/plan/page.tsx": "42d707ee0dbbefe27da81699f6851b38b093a015c874feae466aa604705a6680",
@@ -134,7 +134,7 @@ describe("[guard] 08-P1 static contract of the final source", () => {
       "utils/supabase/session-storage.ts": "67f634426c16b42fe469fd0ed27a7008af19a584ce115780cf53ad007ee677f2",
       "utils/supabase/session-cookie-layout.ts": "9b1862271b1f577c71766e080fac9285e5e213dbc2966f2b06356531ea303f21",
       "components/navigation/EndSessionForm.tsx": "72ae4a64ba40e81c2dddd5c528f6d4e88fa390bf9a9ae677100b2910adb50347",
-      "components/navigation/MobileDashboardNavigation.tsx": "3662733455bbb2e0fdedb288476689c50c869ef71870ec755e9fc5fe649a8da0", // AG-WEB-READY-10-P17 bytes (portrait account header), owner-approved re-pin
+      "components/navigation/MobileDashboardNavigation.tsx": "f5a979173b1f8a75eaa73908d9ef95348d249d352c4ac01b49fdfc0479b8675b", // AG-WEB-READY-10-P20-A1 bytes (from P20's bf95f6d3…, order-authorized re-pin): the open drawer holds the page's own scroller (<html>) as well as <body>, keeps its own scroll and the page's pull-to-refresh off, puts back the held inline values exactly, and after a close in place returns focus and then the page position at once (never over a new route, account or width); the phone More control's name starts with "More"; destinations, account label, role badge and End Session unchanged
       "utils/supabase/admin.ts": "1a2fe018aa8f1a21378ab3114f60716b96ee193a6298ae46e1d6b900e953046e",
       "utils/supabase/session-lease.ts": "47baefe37a4704c9c9d1c9b3129814701e98fbba9eb5b9ddf4d1b612f76aa624",
       "utils/supabase/session-resume.ts": "dbb417eb2de4e3b7d91632f526a23b9a10aa221e100255debb7f55b4c2213cbe",

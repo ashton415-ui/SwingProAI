@@ -152,7 +152,7 @@ export default async function DashboardPage() {
             <Trophy className="w-24 h-24 text-golf-green" />
           </div>
           <p className="text-[9px] font-black text-golf-green uppercase tracking-widest mb-4 flex items-center gap-2">
-            <Trophy size={10} /> {PROGRESS_HUB_COUNT_LABEL}
+            <Trophy size={10} className="shrink-0" /> {PROGRESS_HUB_COUNT_LABEL}
           </p>
           <h4 className="text-5xl font-mono font-black italic tracking-tighter text-white">
             {totalSwings}
@@ -162,7 +162,7 @@ export default async function DashboardPage() {
 
         <div className="bg-golf-surface p-6 rounded-4xl border border-white/5">
           <p className="text-[9px] font-black text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-            <TrendingUp size={10} /> Avg Tempo Ratio
+            <TrendingUp size={10} className="shrink-0" /> Avg Tempo Ratio
           </p>
           <h4 className="text-5xl font-mono font-black italic tracking-tighter text-white">
             {avgTempo ?? "—"}
@@ -172,7 +172,7 @@ export default async function DashboardPage() {
 
         <div className="bg-golf-surface p-6 rounded-4xl border border-white/5">
           <p className="text-[9px] font-black text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-            <Activity size={10} /> Avg Swing Score
+            <Activity size={10} className="shrink-0" /> Avg Swing Score
           </p>
           <h4 className="text-5xl font-mono font-black italic tracking-tighter text-white">
             {avgScore ?? "—"}
@@ -192,12 +192,17 @@ export default async function DashboardPage() {
 
       {/* Telemetry Logs Table */}
       <div className="bg-golf-surface rounded-5xl border border-white/5 overflow-hidden shadow-2xl">
-        <div className="px-8 py-6 border-b border-white/5 flex items-center justify-between">
-          <h3 className="text-[10px] font-black italic tracking-widest text-white uppercase flex items-center gap-2">
-            <Zap size={12} className="text-golf-green" />
+        {/* Filter never shrinks (squeezed, its icon disappeared on phones). The heading takes the rest of the row, its words
+            wrapping beside Filter, and Filter moves to its own row only when even the heading's longest word no longer fits
+            beside it. Below 320px the row's padding narrows so that both still fit side by side at most widths, and Filter
+            reaches only 8px into it so its focus ring stays inside the card; below 256px the heading's decorative icon is
+            left out, so the row changes from two rows to one only once as the screen widens. */}
+        <div className="px-3 min-[320px]:px-8 py-6 border-b border-white/5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <h3 className="flex-1 text-[10px] font-black italic tracking-widest text-white uppercase flex items-center gap-2">
+            <Zap size={12} className="text-golf-green hidden min-[256px]:block shrink-0" />
             Recent Telemetry Logs
           </h3>
-          <button type="button" className="inline-flex items-center justify-center gap-2 min-h-11 min-w-11 px-3 -mr-3 rounded-xl text-[9px] font-bold text-gray-600 hover:text-white transition-colors uppercase tracking-widest">
+          <button type="button" className="inline-flex items-center justify-center gap-2 min-h-11 min-w-11 shrink-0 px-3 -mr-2 min-[320px]:-mr-3 rounded-xl text-[9px] font-bold text-gray-600 hover:text-white transition-colors uppercase tracking-widest">
             <Filter size={12} />
             Filter
           </button>
@@ -223,9 +228,11 @@ export default async function DashboardPage() {
               <li key={swing.id}>
                 <Link
                   href={`/swings/${swing.id}`}
-                  className="block px-5 py-4 hover:bg-white/5 transition-colors"
+                  className="block px-3 min-[256px]:px-5 py-4 hover:bg-white/5 transition-colors"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  {/* the status moves under the timestamp when the two do not fit side by side, so nothing overlaps; below
+                      320px it is left-aligned like the three stacked fields, from 320px it keeps to the right edge */}
+                  <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-3">
                     <div className="min-w-0">
                       <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Timestamp</p>
                       <div className="flex items-center gap-2 min-w-0">
@@ -240,15 +247,15 @@ export default async function DashboardPage() {
                         {analysisFamilyLabel(swing.analysis_family)}
                       </span>
                     </div>
-                    <div className="shrink-0 text-right">
+                    <div className="shrink-0 max-w-full text-left min-[320px]:text-right min-[320px]:ml-auto">
                       <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Status</p>
-                      <span className="inline-block px-3 py-1 bg-white/5 text-gray-600 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/5">
+                      <span className="inline-block max-w-full px-1 min-[220px]:px-3 py-1 bg-white/5 text-gray-600 rounded-xl text-[9px] font-black uppercase text-center tracking-wide min-[220px]:tracking-widest break-words border border-white/5">
                         {jobLabel(swing) ?? swing.status ?? "pending"}
                       </span>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3 mt-4">
+                  <div className="grid grid-cols-1 min-[320px]:grid-cols-3 gap-3 mt-4">
                     <div className="min-w-0">
                       <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Club</p>
                       <p className="text-sm font-bold text-gray-200 capitalize break-words">
@@ -350,7 +357,10 @@ function ProgressHubHeader() {
   return (
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 mb-10">
         <div>
-          <h1 id="progress-hub-heading" tabIndex={-1} className="text-4xl md:text-5xl font-black italic tracking-tighter text-white uppercase focus:outline-none">
+          {/* 2.25rem, reduced on screens too narrow for "Progress" at that size (under 281px, such as 200% zoom), so the
+              widest word and its italic edge stay inside the page margins; the two words wrap onto separate lines. 4.0625rem
+              is the page's side padding (3rem) plus a classic desktop scrollbar's width, which 100vw includes. */}
+          <h1 id="progress-hub-heading" tabIndex={-1} className="text-[length:clamp(1.125rem,calc((100vw-4.0625rem)/6),2.25rem)] leading-[1.1] md:text-5xl font-black italic tracking-tighter text-white uppercase focus:outline-none">
             Progress Hub
           </h1>
           <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500 mt-1">
@@ -359,7 +369,7 @@ function ProgressHubHeader() {
         </div>
         <Link
           href="/analyze"
-          className="min-h-11 px-6 py-3 bg-golf-green text-golf-dark rounded-2xl font-black flex items-center gap-2 hover:bg-[#22C55E] transition-all shadow-[0_0_20px_rgba(74,222,128,0.15)] text-[10px] uppercase tracking-widest"
+          className="min-h-11 px-3 min-[256px]:px-6 py-3 bg-golf-green text-golf-dark rounded-2xl font-black flex items-center justify-center gap-2 [&>svg]:shrink-0 hover:bg-[#22C55E] transition-all shadow-[0_0_20px_rgba(74,222,128,0.15)] text-[10px] uppercase tracking-widest"
         >
           <Target size={14} />
           Analyze Swing
