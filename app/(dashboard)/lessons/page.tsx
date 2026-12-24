@@ -1,3 +1,4 @@
+import NearbyServices from "@/components/dashboard/NearbyServices";
 import { getServerSession } from "@/utils/supabase/server";
 import { createClient } from "@/utils/supabase/server";
 import { redirect } from "next/navigation";
@@ -41,6 +42,8 @@ export default async function LessonsPage() {
       </p>
 
       <CoachConnect connections={connections} />
+
+      <NearbyServices show="coach" />
 
       <LessonPlansArea readable={lessons.ok}>
       {!lessons.ok ? null : lessons.plans.length === 0 ? (

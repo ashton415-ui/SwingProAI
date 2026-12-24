@@ -1,3 +1,4 @@
+import NearbyServices from "@/components/dashboard/NearbyServices";
 import { createClient, getServerSession } from "@/utils/supabase/server";
 import ProgressHubLoadError from "@/components/dashboard/ProgressHubLoadError";
 import {
@@ -186,6 +187,8 @@ export default async function DashboardPage() {
           </div>
         </div>
       </div>
+
+      <NearbyServices show="both" />
 
       {/* Telemetry Logs Table */}
       <div className="bg-golf-surface rounded-5xl border border-white/5 overflow-hidden shadow-2xl">

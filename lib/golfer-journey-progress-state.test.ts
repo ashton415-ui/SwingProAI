@@ -82,14 +82,52 @@ function row(n: number, over: Record<string, unknown> = {}) {
   };
 }
 
-async function render(s: Scenario) {
-  scenario = s;
-  const html = renderToStaticMarkup(await DashboardPage());
-  const text = html
+function toText(html: string): string {
+  return html
     .replace(/<[^>]+>/g, " ")
     .replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
     .replace(/\s+/g, " ");
-  return { html, text };
+}
+
+async function render(s: Scenario) {
+  scenario = s;
+  const html = renderToStaticMarkup(await DashboardPage());
+  return { html, text: toText(html) };
+}
+
+/**
+ * The rendered history entries only, one per row and in order: the phone list's items (the page's single
+ * `<ul class="md:hidden …">`) and the desktop table body's rows (its single `<tbody>`). Text elsewhere on the page — for
+ * example the "Putting" lesson-focus choice offered by the nearby services panel — is not part of either region.
+ */
+type HistoryRow = { html: string; text: string };
+const PHONE_LIST = /<ul class="md:hidden[^"]*">/g;
+const TABLE_BODY = /<tbody[^>]*>/g;
+function historyRows(html: string): { phone: HistoryRow[]; table: HistoryRow[] } {
+  const region = (open: RegExp, close: string): string => {
+    const starts = Array.from(html.matchAll(open));
+    expect(starts, `exactly one ${open} region`).toHaveLength(1);
+    const from = starts[0].index! + starts[0][0].length;
+    const end = html.indexOf(close, from);
+    expect(end, `${open} region is closed`).toBeGreaterThan(from);
+    return html.slice(from, end);
+  };
+  const split = (inner: string, item: RegExp): HistoryRow[] =>
+    inner.split(item).slice(1).map((part) => ({ html: part, text: toText(part) }));
+  return {
+    phone: split(region(PHONE_LIST, "</ul>"), /<li[\s>]/),
+    table: split(region(TABLE_BODY, "</tbody>"), /<tr[\s>]/),
+  };
+}
+
+const FAMILY_LABEL = /\b(Putting|Full Swing)\b/g;
+/** One history region of the five MIXED rows: five entries, each with exactly one family label — one Putting, four Full Swing. */
+function expectMixedFamilyLabels(rows: HistoryRow[]) {
+  expect(rows).toHaveLength(5);
+  const labels = rows.map((r) => r.text.match(FAMILY_LABEL) ?? []);
+  for (const l of labels) expect(l).toHaveLength(1);
+  expect(labels.filter((l) => l[0] === "Putting")).toHaveLength(1);
+  expect(labels.filter((l) => l[0] === "Full Swing")).toHaveLength(4);
 }
 
 beforeEach(() => {
@@ -194,17 +232,80 @@ describe("Progress Hub — existing presentation invariants are unchanged", () =
   });
 
   it("a putt shows no full-swing score or tempo; null family is labelled Full Swing; a row whose status cannot be read says so (A1)", async () => {
-    const { text } = await render({ kind: "rows", rows: MIXED });
+    const { html, text } = await render({ kind: "rows", rows: MIXED });
     expect(text).toContain("82 pts");
     expect(text).toContain("70 pts");
     expect(text).not.toContain("55 pts");
     expect(text).not.toContain("1.5");
-    expect((text.match(/Putting/g) ?? []).length).toBe(2); // phone + table label for the one putt
-    expect((text.match(/Full Swing/g) ?? []).length).toBe(8); // four full-swing-compatible rows, twice each
-    // A1: this fake has no status reader, so the two rows that are not complete read as unavailable (never as the
-    // stored status: P2 showed "pending" for the null status and "failed" here)
+    // Family labels are counted in the history entries themselves (phone list and table body, five entries each), not
+    // across the whole page: the page also offers "Putting" as a lesson focus, which is not a history label.
+    const { phone, table } = historyRows(html);
+    for (const rows of [phone, table]) {
+      expectMixedFamilyLabels(rows);
+      const [r1, r2, r3, r4, r5] = rows;
+      // each entry is its own swing, in the order read
+      rows.forEach((r, i) => expect(r.html).toContain(`href="/swings/a-${i + 1}"`));
+      // full swing with finite values: its score and tempo are shown
+      expect(r1.text).toMatch(/\bFull Swing\b/);
+      expect(r1.text).toContain("82 pts");
+      expect(r1.text).toContain("3.0");
+      // the putt: labelled Putting, and neither its stored score nor its tempo is shown
+      expect(r2.text).toMatch(/\bPutting\b/);
+      expect(r2.text).not.toMatch(/55|1\.5| pts\b/);
+      // the null-family row is a full-swing analysis: labelled Full Swing, with its finite score and tempo
+      expect(r3.text).toMatch(/\bFull Swing\b/);
+      expect(r3.text).toContain("70 pts");
+      expect(r3.text).toContain("3.2");
+      // absent and non-finite scores never render as a score
+      expect(r4.text).toMatch(/\bFull Swing\b/);
+      expect(r5.text).toMatch(/\bFull Swing\b/);
+      for (const r of [r4, r5]) expect(r.text).not.toMatch(/ pts\b|NaN/);
+      // A1: this fake has no status reader, so the two rows that are not complete read as unavailable (never as the
+      // stored status: P2 showed "pending" for the null status and "failed" here)
+      for (const r of [r4, r5]) expect(r.text).toContain("Status unavailable");
+      for (const r of [r1, r2, r3]) expect(r.text).not.toContain("Status unavailable");
+    }
     expect(text.match(/Status unavailable/g) ?? []).toHaveLength(4); // two rows, phone list + table
     expect(text).not.toMatch(/pending|Not analyzed yet/);
+  });
+
+  it("the history label check fails when an entry's label is missing or duplicated, or an entry is missing or duplicated", async () => {
+    const { html } = await render({ kind: "rows", rows: MIXED });
+    const check = (h: string) => {
+      const { phone, table } = historyRows(h);
+      expectMixedFamilyLabels(phone);
+      expectMixedFamilyLabels(table);
+    };
+    expect(() => check(html)).not.toThrow();
+    // the putt's label in each history region (the page's other "Putting" — a lesson-focus choice — lies outside both)
+    const phoneAt = html.search(PHONE_LIST);
+    const tableAt = html.search(TABLE_BODY);
+    const inPhone = html.indexOf(">Putting<", phoneAt);
+    const inTable = html.indexOf(">Putting<", tableAt);
+    expect(phoneAt).toBeGreaterThan(-1);
+    expect(inPhone).toBeGreaterThan(phoneAt);
+    expect(inPhone).toBeLessThan(html.indexOf("</ul>", phoneAt));
+    expect(inTable).toBeGreaterThan(tableAt);
+    expect(inTable).toBeLessThan(html.indexOf("</tbody>", tableAt));
+    const at = (i: number, to: string) => html.slice(0, i) + html.slice(i).replace(">Putting<", to);
+    // a missing label (phone, then table)
+    expect(() => check(at(inPhone, "><"))).toThrow();
+    expect(() => check(at(inTable, "><"))).toThrow();
+    // the putt relabelled as a full swing
+    expect(() => check(at(inPhone, ">Full Swing<"))).toThrow();
+    expect(() => check(at(inTable, ">Full Swing<"))).toThrow();
+    // a duplicated label inside one entry
+    expect(() => check(at(inPhone, ">Putting Putting<"))).toThrow();
+    expect(() => check(at(inTable, ">Putting Full Swing<"))).toThrow();
+    // a duplicated or a missing entry
+    const li = html.slice(html.lastIndexOf("<li>", inPhone), html.indexOf("</li>", inPhone) + "</li>".length);
+    const tr = html.slice(html.lastIndexOf("<tr ", inTable), html.indexOf("</tr>", inTable) + "</tr>".length);
+    expect(li).toContain('href="/swings/a-2"');
+    expect(tr).toContain('href="/swings/a-2"');
+    expect(() => check(html.replace(li, () => li + li))).toThrow();
+    expect(() => check(html.replace(li, ""))).toThrow();
+    expect(() => check(html.replace(tr, () => tr + tr))).toThrow();
+    expect(() => check(html.replace(tr, ""))).toThrow();
   });
 
   it("absent scores render neutral, never the red band", async () => {
