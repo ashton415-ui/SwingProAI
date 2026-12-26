@@ -246,13 +246,17 @@ describe("VirtualBag — touch-accessible row actions", () => {
     expect(actionContainerClass, `${VIRTUAL_BAG_FILE}: action container class unexpectedly empty`).toBeTruthy();
   });
 
-  it("the action container contains flex, items-center, gap-1, shrink-0, and ml-1", () => {
+  // AG-WEB-READY-10-P21: below lg (where the row wraps into a compact card) the actions may narrow to the row's width and wrap
+  // onto two lines inside it, keeping each 44px button whole (at 160/195px the last button had been pushed past the card's
+  // clipping edge); from lg, where the row is one line, they never shrink, as before
+  it("the action container contains flex, flex-wrap, items-center, gap-1, ml-1, and shrinks only below lg", () => {
     const clubRow = isolateClubRowSource(readSource(VIRTUAL_BAG_FILE));
     const actionContainerClass = findActionContainerClassName(clubRow);
     const tokens = actionContainerClass.split(/\s+/).filter(Boolean);
-    for (const required of ["flex", "items-center", "gap-1", "shrink-0", "ml-1"]) {
+    for (const required of ["flex", "flex-wrap", "items-center", "justify-end", "gap-1", "lg:shrink-0", "ml-1"]) {
       expect(tokens, `${VIRTUAL_BAG_FILE}: action container missing "${required}" — found "${actionContainerClass}"`).toContain(required);
     }
+    expect(tokens, `${VIRTUAL_BAG_FILE}: a bare shrink-0 would keep the actions on one line past the card below lg`).not.toContain("shrink-0");
   });
 
   it("the action container does not contain opacity-0, invisible, hidden, pointer-events-none, or absolute", () => {
@@ -778,7 +782,7 @@ describe("VirtualBag — ClubRow action button minimum touch targets", () => {
     const tokens = cls.split(/\s+/).filter(Boolean);
     for (const required of [
       "inline-flex", "min-h-11", "min-w-11", "items-center", "justify-center",
-      "p-1.5", "text-slate-600", "hover:text-red-400", "transition-colors",
+      "p-1.5", "text-slate-400", "hover:text-red-400", "transition-colors",
       "rounded-lg", "hover:bg-red-400/10",
     ]) {
       expect(tokens, `${VIRTUAL_BAG_FILE}: Remove button missing "${required}" — found "${cls}"`).toContain(required);
@@ -825,7 +829,8 @@ describe("VirtualBag — ClubRow action button minimum touch targets", () => {
     const clubRow = isolateClubRowSource(readSource(VIRTUAL_BAG_FILE));
     const wrapperClass = findActionContainerClassName(clubRow);
     const tokens = wrapperClass.split(/\s+/).filter(Boolean);
-    for (const required of ["flex", "items-center", "gap-1", "shrink-0", "ml-1"]) {
+    // AG-WEB-READY-10-P21: shrink-0 applies from lg only (below lg the actions wrap inside the row; see above)
+    for (const required of ["flex", "flex-wrap", "items-center", "gap-1", "lg:shrink-0", "ml-1"]) {
       expect(tokens, `${VIRTUAL_BAG_FILE}: action wrapper missing "${required}" — found "${wrapperClass}"`).toContain(required);
     }
     for (const forbidden of ["min-h-11", "min-w-11"]) {
@@ -1382,7 +1387,9 @@ describe("AG-WEB-READY-10-P20 — Progress Hub at 200% zoom", () => {
     const chip = list.match(/<p className="[^"]*">Status<\/p>\s*<span className="([^"]*)">/)?.[1]?.split(/\s+/) ?? [];
     // capped at the record's width (the record is 86px wide inside at 160px), so the chip wraps between words instead of
     // running past the card's clipping edge; a word that still cannot fit breaks rather than being cut off
-    expect(chip).toEqual(expect.arrayContaining(["inline-block", "max-w-full", "break-words", "py-1", "border", "border-white/5", "bg-white/5", "text-gray-600"]));
+    // (AG-WEB-READY-10-P21: in gray-400, legible at 4.5:1 or more on the chip's composited surface; gray-600 measured 1.9:1)
+    expect(chip).toEqual(expect.arrayContaining(["inline-block", "max-w-full", "break-words", "py-1", "border", "border-white/5", "bg-white/5", "text-gray-400"]));
+    expect(chip.filter((c) => /^text-gray-[5-9]00$/.test(c))).toEqual([]);
     // below 220px the side padding is 4px and the letter-spacing the tab bar's narrow one, so every status word the resolver
     // returns stays whole (the widest, "Interrupted" and "unavailable", measure about 74px and 73px there in the fallback face,
     // against 76px of room); from 220px the base's 12px padding and widest letter-spacing

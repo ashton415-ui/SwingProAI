@@ -36,8 +36,11 @@ export default async function LessonsPage() {
 
   return (
     <div className="max-w-3xl mx-auto px-6 py-10">
-      <h1 className="text-4xl font-black italic tracking-tighter text-white uppercase mb-2">My Lessons</h1>
-      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500 mb-10">
+      {/* P21: the heading keeps its 36px size at every width. A word breaks only where it is wider than the whole line (at 200%
+          zoom on the narrowest phones), instead of running past the page's padding (the italic lean of a line's last letter falls into that padding,
+          which no edge clips) */}
+      <h1 className="text-4xl font-black italic tracking-tighter text-white uppercase mb-2 break-words">My Lessons</h1>
+      <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-400 mb-10">
         Lesson plans from your coach
       </p>
 
@@ -49,22 +52,26 @@ export default async function LessonsPage() {
       {!lessons.ok ? null : lessons.plans.length === 0 ? (
         <div className="bg-golf-surface border border-white/5 rounded-5xl py-20 text-center">
           <BookOpen size={32} className="text-gray-700 mx-auto mb-4" aria-hidden="true" />
-          <p className="text-gray-600 text-[10px] font-mono uppercase tracking-widest">
+          <p className="text-gray-400 text-[10px] font-mono uppercase tracking-widest">
             No lesson plans yet
           </p>
-          <p className="text-gray-700 text-xs mt-2">Lesson plans your coach shares will appear here.</p>
+          <p className="text-gray-400 text-xs mt-2">Lesson plans your coach shares will appear here.</p>
         </div>
       ) : (
         <ul className="space-y-3" aria-label="Lesson plans">
           {lessons.plans.map((plan) => {
             const due = formatDueDate(plan.due_date);
             return (
-            <li key={plan.id} className="relative bg-golf-surface border border-white/5 rounded-4xl p-5 sm:p-6 hover:border-golf-green/20 transition-colors group">
-              <div className="flex items-start gap-3 sm:gap-4">
+            // P21: below 256px (200% zoom on phones) the card's padding narrows and the text takes the whole line, the chevron
+            // moving under it, so the title, the coach's name and the status chip fit inside the card; a name wider than the line
+            // wraps. The chip's letter-spacing and padding narrow there too ("completed" is about 83px in an 86px column at 160px
+            // in the fallback face), and it wraps inside the column only if it still cannot fit. Type sizes are unchanged.
+            <li key={plan.id} className="relative bg-golf-surface border border-white/5 rounded-4xl p-3 min-[256px]:p-5 sm:p-6 hover:border-golf-green/20 transition-colors group">
+              <div className="flex flex-wrap min-[256px]:flex-nowrap items-start gap-3 sm:gap-4">
                 <div className="hidden sm:flex w-10 h-10 bg-golf-green/10 rounded-2xl items-center justify-center shrink-0">
                   <BookOpen size={16} className="text-golf-green" aria-hidden="true" />
                 </div>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1 max-[255.98px]:basis-full">
                   <Link
                     href={`/lessons/${plan.id}`}
                     className="font-black text-white break-words focus:outline-none after:absolute after:inset-0 after:rounded-4xl focus-visible:after:ring-2 focus-visible:after:ring-white"
@@ -72,12 +79,12 @@ export default async function LessonsPage() {
                     {plan.title}
                   </Link>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-400">
-                    <span>
+                    <span className="min-w-0 break-words">
                       From {(plan.coach_id && lessons.names.get(plan.coach_id)) ?? LESSON_COPY.yourCoach}
                       {due && ` · Due ${due}`}
                     </span>
                     {plan.status && (
-                      <span className={`text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${
+                      <span className={`max-w-full [overflow-wrap:anywhere] text-[10px] font-black uppercase tracking-normal min-[256px]:tracking-widest px-1.5 min-[256px]:px-2 py-0.5 rounded-full border ${
                         plan.status === "active" ? "text-golf-green bg-golf-green/10 border-golf-green/20"
                         : "text-gray-300 bg-white/5 border-white/10"
                       }`}>{plan.status}</span>
@@ -87,7 +94,7 @@ export default async function LessonsPage() {
                     <p className="text-sm text-gray-400 mt-2 whitespace-pre-line break-words">{plan.description}</p>
                   )}
                 </div>
-                <ChevronRight size={16} className="shrink-0 mt-1 text-gray-400 group-hover:text-golf-green transition-colors" aria-hidden="true" />
+                <ChevronRight size={16} className="shrink-0 mt-1 max-[255.98px]:mt-0 max-[255.98px]:ml-auto text-gray-400 group-hover:text-golf-green transition-colors" aria-hidden="true" />
               </div>
             </li>
             );

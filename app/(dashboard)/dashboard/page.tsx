@@ -16,6 +16,25 @@ import type { SwingAnalysis } from "@/types/database";
 import { getHistoricalEquipmentDisplayName } from "@/lib/equipment/historical-equipment-display-name";
 import { golferStatusLabel, readGolferJobStates } from "@/lib/analysis-attempt-precedence";
 import { Target, TrendingUp, Trophy, Calendar, ChevronRight, Zap, Filter, Activity } from "lucide-react";
+import type { CSSProperties } from "react";
+
+/** P21: the desktop table's sideways-scroll cue (the scroll-shadow technique). Two covers in the card's colour move with the
+ *  content (attachment local) over two green shadings that stay at the scroller's edges (attachment scroll): a shading shows
+ *  only at an edge with more of the table beyond it (at its edge the shading is about 3.4:1 against the card). All four are
+ *  backgrounds, so nothing is drawn over the rows' text. */
+const TABLE_SCROLL_CUES: CSSProperties = {
+  backgroundColor: "#1C1F18",
+  backgroundImage: [
+    "linear-gradient(to right, #1C1F18 40%, rgba(28, 31, 24, 0))",
+    "linear-gradient(to left, #1C1F18 40%, rgba(28, 31, 24, 0))",
+    "linear-gradient(to right, rgba(74, 222, 128, 0.5), rgba(74, 222, 128, 0))",
+    "linear-gradient(to left, rgba(74, 222, 128, 0.5), rgba(74, 222, 128, 0))",
+  ].join(", "),
+  backgroundPosition: "left center, right center, left center, right center",
+  backgroundSize: "48px 100%, 48px 100%, 20px 100%, 20px 100%",
+  backgroundRepeat: "no-repeat",
+  backgroundAttachment: "local, local, scroll, scroll",
+};
 
 /**
  * EQ5C-C — Progress Hub family safety.
@@ -226,15 +245,22 @@ export default async function DashboardPage() {
           <ul className="md:hidden divide-y divide-white/5">
             {swings.map((swing) => (
               <li key={swing.id}>
+                {/* P21: keyboard focus draws a 2px ring inside the record (the card clips anything outside it), and the last
+                    record's lower corners follow the card's (its 40px radius less its 1px border), so that ring is drawn whole
+                    there too. When focus scrolls a record into view it stops clear of the fixed top bar and the phone tabs: the
+                    scroll margins are the shell's own bar sizes (the layout's --shell-header and --shell-nav, the values its
+                    <main> offsets use) plus the safe-area insets. On short phone screens (under 460px tall) the top bar scrolls
+                    away with the page instead of staying fixed (the header's own max-md:[@media(max-height:459px)] rule), so
+                    there only the top inset is kept clear. */}
                 <Link
                   href={`/swings/${swing.id}`}
-                  className="block px-3 min-[256px]:px-5 py-4 hover:bg-white/5 transition-colors"
+                  className="block px-3 min-[256px]:px-5 py-4 hover:bg-white/5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green [li:last-child>&]:rounded-b-[39px] scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top))] max-md:[@media(max-height:459px)]:scroll-mt-[env(safe-area-inset-top)] scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom))]"
                 >
                   {/* the status moves under the timestamp when the two do not fit side by side, so nothing overlaps; below
                       320px it is left-aligned like the three stacked fields, from 320px it keeps to the right edge */}
                   <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-3">
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Timestamp</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Timestamp</p>
                       <div className="flex items-center gap-2 min-w-0">
                         <Calendar size={12} className="text-gray-600 shrink-0" />
                         <span className="text-xs font-mono text-gray-400 break-words">
@@ -248,8 +274,8 @@ export default async function DashboardPage() {
                       </span>
                     </div>
                     <div className="shrink-0 max-w-full text-left min-[320px]:text-right min-[320px]:ml-auto">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Status</p>
-                      <span className="inline-block max-w-full px-1 min-[220px]:px-3 py-1 bg-white/5 text-gray-600 rounded-xl text-[9px] font-black uppercase text-center tracking-wide min-[220px]:tracking-widest break-words border border-white/5">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Status</p>
+                      <span className="inline-block max-w-full px-1 min-[220px]:px-3 py-1 bg-white/5 text-gray-400 rounded-xl text-[9px] font-black uppercase text-center tracking-wide min-[220px]:tracking-widest break-words border border-white/5">
                         {jobLabel(swing) ?? swing.status ?? "pending"}
                       </span>
                     </div>
@@ -257,19 +283,19 @@ export default async function DashboardPage() {
 
                   <div className="grid grid-cols-1 min-[320px]:grid-cols-3 gap-3 mt-4">
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Club</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Club</p>
                       <p className="text-sm font-bold text-gray-200 capitalize break-words">
                         {getHistoricalEquipmentDisplayName(swing.equipment_snapshot) ?? swing.swing_video?.club ?? "Unknown"}
                       </p>
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Score</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Score</p>
                       <div className={`inline-flex items-center justify-center px-3 py-1 rounded-lg bg-black/40 text-xs font-mono font-black border ${scoreBandClassName(swing)}`}>
                         {fullSwingScore(swing) !== null ? `${swing.score} pts` : "—"}
                       </div>
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Tempo</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Tempo</p>
                       <p className="text-xs font-mono font-black text-white">
                         {swing.analysis_family === "putting" ? "—" : swing.tempo_ratio?.toFixed(1) ?? "—"}
                       </p>
@@ -280,11 +306,15 @@ export default async function DashboardPage() {
             ))}
           </ul>
 
-          {/* Tablet/desktop (md+): the full semantic table, unchanged. */}
-          <div className="hidden md:block overflow-x-auto w-full">
+          {/* Tablet/desktop (md+): the full semantic table. P21: where the card is narrower than the table it scrolls sideways
+              inside the card; the scroller is a named region that takes keyboard focus (the arrow keys then scroll it), and a
+              shading at an edge shows while more of the table lies beyond that edge. It is positioned so that the links'
+              visually hidden (absolutely positioned) names stay inside it instead of widening the page. */}
+          <div className="hidden md:block relative overflow-x-auto w-full rounded-b-[39px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green"
+            role="region" aria-label="Recent telemetry logs table" tabIndex={0} style={TABLE_SCROLL_CUES}>
             <table className="w-full text-left min-w-[800px]">
               <thead>
-                <tr className="bg-black/20 text-gray-600 text-[9px] uppercase tracking-[0.3em] font-black">
+                <tr className="bg-black/20 text-gray-400 text-[9px] uppercase tracking-[0.3em] font-black">
                   <th className="px-8 py-4">Timestamp</th>
                   <th className="px-8 py-4">Club</th>
                   <th className="px-8 py-4">Score</th>
@@ -298,8 +328,8 @@ export default async function DashboardPage() {
                   <tr key={swing.id} className="group hover:bg-white/5 transition-colors">
                     <td className="px-8 py-5">
                       <div className="flex items-center gap-2">
-                        <Calendar size={12} className="text-gray-600" />
-                        <span className="text-xs font-mono text-gray-400">
+                        <Calendar size={12} className="text-gray-600 shrink-0" />
+                        <span className="text-xs font-mono text-gray-400" id={`swing-${swing.id}-date`}>
                           {new Date(swing.created_at).toLocaleDateString("en-US", {
                             month: "short", day: "numeric", year: "numeric",
                           })}
@@ -310,12 +340,12 @@ export default async function DashboardPage() {
                       </span>
                     </td>
                     <td className="px-8 py-5">
-                      <span className="text-sm font-bold text-gray-200 capitalize">
+                      <span className="text-sm font-bold text-gray-200 capitalize" id={`swing-${swing.id}-club`}>
                         {getHistoricalEquipmentDisplayName(swing.equipment_snapshot) ?? swing.swing_video?.club ?? "Unknown"}
                       </span>
                     </td>
                     <td className="px-8 py-5">
-                      <div className={`inline-flex items-center justify-center px-3 py-1 rounded-lg bg-black/40 text-xs font-mono font-black border ${scoreBandClassName(swing)}`}>
+                      <div className={`inline-flex items-center justify-center px-3 py-1 rounded-lg bg-black/40 text-xs font-mono font-black border ${scoreBandClassName(swing)}`} id={`swing-${swing.id}-score`}>
                         {fullSwingScore(swing) !== null ? `${swing.score} pts` : "—"}
                       </div>
                     </td>
@@ -325,16 +355,20 @@ export default async function DashboardPage() {
                       </span>
                     </td>
                     <td className="px-8 py-5">
-                      <span className="px-3 py-1 bg-white/5 text-gray-600 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/5">
+                      <span className="inline-block whitespace-nowrap px-3 py-1 bg-white/5 text-gray-400 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/5" id={`swing-${swing.id}-status`}>
                         {jobLabel(swing) ?? swing.status ?? "pending"}
                       </span>
                     </td>
                     <td className="px-8 py-5 text-right">
+                      {/* P21: a 44px target (its negative margin keeps the row's height) named for its own record: "Open swing
+                          record" and the row's own date, club, score and status, read from the cells the row shows */}
                       <Link
                         href={`/swings/${swing.id}`}
-                        className="p-1 text-gray-700 group-hover:text-golf-green transition-all inline-block"
+                        aria-labelledby={`swing-${swing.id}-open swing-${swing.id}-date swing-${swing.id}-club swing-${swing.id}-score swing-${swing.id}-status`}
+                        className="-m-2.5 inline-flex items-center justify-center min-h-11 min-w-11 rounded-xl text-gray-400 group-hover:text-golf-green transition-all focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green"
                       >
-                        <ChevronRight size={16} />
+                        <span id={`swing-${swing.id}-open`} className="sr-only">Open swing record</span>
+                        <ChevronRight size={16} aria-hidden="true" />
                       </Link>
                     </td>
                   </tr>

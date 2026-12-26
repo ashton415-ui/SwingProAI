@@ -132,7 +132,10 @@ describe("AG-WEB-READY-10-P20 — the phone tab bar and the tablet rail", () => 
     for (const c of phone!.controls.slice(0, 4)) expect(c.inner).toMatch(/<span class="truncate max-w-full px-0 min-\[320px\]:px-1">/);
   });
 
-  it("in forced-colors mode the current page keeps a mark of its own (tab top bar, rail box, drawer underline); ordinary colours are unchanged", () => {
+  // AG-WEB-READY-10-P21: the current page now has a mark of its own in ordinary colours too (a bar on the phone tab and the rail
+  // item, the drawer link's underline; pinned in web-ready10-p21-mobile-quality.test.tsx and below); the forced-colors marks
+  // here are unchanged and still apply only in that mode
+  it("in forced-colors mode the current page keeps a mark of its own (tab top bar, rail box, drawer underline), applied only in that mode", () => {
     const [phone, rail] = navs(render("golfer", "/bag"), "Primary");
     for (const c of phone!.controls.slice(0, 4)) expect(c.classes, c.attrs.href).toContain("forced-colors:aria-[current=page]:border-t-2");
     for (const c of rail!.controls.slice(0, 4)) expect(c.classes, c.attrs.href).toContain("forced-colors:aria-[current=page]:border-2");
@@ -142,6 +145,9 @@ describe("AG-WEB-READY-10-P20 — the phone tab bar and the tablet rail", () => 
     // every drawer destination and Plan & Billing carry the drawer mark
     expect(MOBILE_NAV.match(/\$\{FOCUS_RING\} \$\{CURRENT_DRAWER_FORCED\} \$\{/g)?.length).toBe(2);
     expect(MOBILE_NAV).toContain('const CURRENT_DRAWER_FORCED = "forced-colors:aria-[current=page]:underline";');
+    // AG-WEB-READY-10-P21: the ordinary-colour marks are applied by the current item's own branch, never by a variant
+    for (const cue of ["CURRENT_TAB_CUE", "CURRENT_RAIL_CUE", "CURRENT_DRAWER_CUE"]) expect(MOBILE_NAV).toContain(`const ${cue} = "`);
+    expect(MOBILE_NAV.match(/active \? `text-golf-green [^`]*\$\{CURRENT_(TAB|RAIL|DRAWER)_CUE\}`/g)?.length).toBe(3);
   });
 
   it("every phone tab, More, the rail's controls and the header menu show a visible focus ring drawn inside the control", () => {
@@ -566,6 +572,85 @@ describe("AG-WEB-READY-10-P20-A1 — the page stays where it is behind the open 
     expect(pg.log).toEqual(["focus opener", "scrollTo 0,900 instant"]); // at once: never animated past other records
     expect([pg.root.getAttribute("style"), pg.body.getAttribute("style")]).toEqual([null, null]);
     expect(pg.live()).toEqual([]);
+  });
+
+  // AG-WEB-READY-10-P21: a drawer link to the page already shown closes the drawer through the same close in place as the
+  // three ways above; every other activation is left to the link and the drawer is left as it was: a change of pathname closes
+  // it as before, and on a query or fragment change of the same path it stays open, as it did before P21 (recorded, not changed)
+  const ORIGIN = "http://127.0.0.1:3000";
+  function findAll(node: unknown, match: (p: Record<string, unknown>) => boolean, out: Record<string, unknown>[] = []): Record<string, unknown>[] {
+    if (Array.isArray(node)) { for (const n of node) findAll(n, match, out); return out; }
+    if (!node || typeof node !== "object" || !("props" in node)) return out;
+    const p = (node as { props: Record<string, unknown> }).props;
+    if (match(p)) out.push(p);
+    return findAll(p.children, match, out);
+  }
+  const drawerLinks = (m: ReturnType<typeof mount>) => findAll(find(m.tree, (p) => p.id === "mobile-nav-drawer")?.children, (p) => typeof p.href === "string" && typeof p.onClick === "function");
+  /** the click event an activation produces (Enter on a link and a tap both arrive as an unmodified primary-button click) */
+  function activation(href: string, o: Partial<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; button: number }> = {}) {
+    const e = {
+      defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...o,
+      currentTarget: { href: `${ORIGIN}${href}`, target: "", hasAttribute: () => false },
+      preventDefault() { e.defaultPrevented = true; },
+    };
+    return e;
+  }
+  const SAME_PAGE: [string, string, (p: Record<string, unknown>) => boolean][] = [
+    ["Progress Hub on Progress Hub", "/dashboard", (p) => p.href === "/dashboard"],
+    ["Plan & Billing on Plan & Billing", "/upgrade", (p) => p.href === "/upgrade" && "aria-current" in p],
+    ["the Upgrade link on Plan & Billing", "/upgrade", (p) => p.href === "/upgrade" && !("aria-current" in p)],
+  ];
+  it.each(SAME_PAGE)("P21: %s closes the drawer in place: focus to the opener, then the page to where it was, nothing left behind", (_label, route, which) => {
+    nav.path = route;
+    const pg = page({ y: 900 });
+    const m = mount();
+    open(m, pg);
+    pg.win.scrollY = 0;
+    (pg.win as Record<string, unknown>).location = { href: `${ORIGIN}${route}` };
+    const links = drawerLinks(m).filter(which);
+    expect(links).toHaveLength(1);
+    const e = activation(route);
+    m.act(() => press(links[0]!, e));
+    expect(e.defaultPrevented).toBe(true); // no navigation
+    expect(drawerShown(m)).toBe(false);
+    expect(pg.log).toEqual(["focus opener", "scrollTo 0,900 instant"]);
+    expect([pg.root.getAttribute("style"), pg.body.getAttribute("style")]).toEqual([null, null]);
+    expect(pg.live()).toEqual([]);
+  });
+
+  it.each([
+    ["another page", "/dashboard", "/bag", {}], ["the same page after a query change", "/upgrade?plan=pro", "/upgrade", {}],
+    ["the same page after a fragment change", "/dashboard#history", "/dashboard", {}], ["a Ctrl-click (a new tab)", "/dashboard", "/dashboard", { ctrlKey: true }],
+    ["a Shift-click (a new window)", "/dashboard", "/dashboard", { shiftKey: true }], ["a middle-button click", "/dashboard", "/dashboard", { button: 1 }],
+  ] as const)("P21: %s is left to the link: no default prevented, and the drawer and its hold are left as they were", (_label, shown, href, o) => {
+    nav.path = shown.replace(/[?#].*$/, "");
+    const pg = page({ y: 900 });
+    const m = mount();
+    open(m, pg);
+    (pg.win as Record<string, unknown>).location = { href: `${ORIGIN}${shown}` };
+    const link = drawerLinks(m).find((p) => p.href === href);
+    expect(link).toBeDefined();
+    const e = activation(href, o);
+    m.act(() => press(link!, e));
+    expect(e.defaultPrevented).toBe(false);
+    expect(drawerShown(m)).toBe(true);
+    expect(pg.root.style.overflow).toBe("hidden");
+    expect(pg.log).toEqual([]);
+  });
+
+  it("P21: in ordinary colours the drawer underlines only its current page's link (Plan & Billing included)", () => {
+    for (const route of ["/dashboard", "/upgrade"]) {
+      nav.path = route;
+      const pg = page();
+      const m = mount();
+      open(m, pg);
+      const links = drawerLinks(m);
+      const underlined = links.filter((p) => String(p.className).split(/\s+/).includes("underline"));
+      expect(underlined.map((p) => [p.href, p["aria-current"]])).toEqual([[route, "page"]]);
+      expect(String(underlined[0]!.className).split(/\s+/)).toEqual(expect.arrayContaining(["decoration-2", "underline-offset-4", "forced-colors:aria-[current=page]:underline"]));
+      m.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("the inline styles that were there before are put back exactly; a classic scrollbar keeps its gutter while held; an unmoved page is not scrolled", () => {

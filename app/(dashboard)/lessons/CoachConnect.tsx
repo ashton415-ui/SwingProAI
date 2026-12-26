@@ -24,11 +24,14 @@ import {
 
 const LABEL = "block text-xs font-black uppercase tracking-widest text-gray-300 mb-2";
 const FIELD =
-  "w-full min-h-11 px-4 py-3 bg-black/40 border border-gray-500 rounded-2xl text-white text-base font-mono uppercase tracking-[0.25em] focus:outline-none focus:border-golf-green focus:ring-2 focus:ring-golf-green read-only:opacity-70";
+  "w-full min-h-11 px-2 min-[220px]:px-4 py-3 bg-black/40 border border-gray-500 rounded-2xl text-white text-base font-mono uppercase tracking-[0.05em] min-[220px]:tracking-[0.25em] focus:outline-none focus:border-golf-green focus:ring-2 focus:ring-golf-green read-only:opacity-70";
+// P21: below 256px (200% zoom on phones) a button's side padding and letter-spacing narrow so its label fits the card; a label
+// longer than the line wraps inside the button (its spinner above it), and only a single word wider than the whole line breaks.
+// The 14px type and the 44px minimum target are unchanged.
 const PRIMARY =
-  "inline-flex items-center justify-center gap-2 min-h-11 min-w-11 px-5 rounded-xl bg-golf-green hover:bg-golf-green/90 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed text-sm font-black uppercase tracking-widest text-golf-dark transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
+  "inline-flex flex-wrap items-center justify-center gap-2 max-w-full min-h-11 min-w-11 px-1 min-[256px]:px-5 rounded-xl bg-golf-green hover:bg-golf-green/90 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed text-sm font-black uppercase tracking-normal min-[256px]:tracking-widest text-center [overflow-wrap:anywhere] text-golf-dark transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
 const SECONDARY =
-  "inline-flex items-center justify-center min-h-11 min-w-11 px-4 rounded-xl border border-white/15 text-sm font-semibold text-gray-200 hover:bg-white/5 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
+  "inline-flex flex-wrap items-center justify-center max-w-full min-h-11 min-w-11 px-1 min-[256px]:px-4 rounded-xl border border-white/15 text-sm font-semibold text-center [overflow-wrap:anywhere] text-gray-200 hover:bg-white/5 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
 
 const CONFIRMED = new Set<ConnectResult["outcome"]>(["linked", "already_connected"]);
 
@@ -69,14 +72,14 @@ export function LessonPlansArea({ readable, children }: { readable: boolean; chi
         id="lesson-plans-heading"
         ref={headingRef}
         tabIndex={-1}
-        className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500 mb-3 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-400 mb-3 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
       >
         Lesson plans
       </h2>
       {readable ? (
         children
       ) : (
-        <div className="bg-golf-surface border border-white/5 rounded-5xl py-16 px-6 text-center">
+        <div className="bg-golf-surface border border-white/5 rounded-5xl py-16 px-3 min-[256px]:px-6 text-center">
           <BookOpen size={32} className="text-gray-700 mx-auto mb-4" aria-hidden="true" />
           <p className="text-sm text-amber-200">{STATUS_COPY.lessonsUnreadable}</p>
           <p id="lesson-plans-status" role="status" aria-live="polite" className={status ? "mt-2 text-xs text-gray-300" : "sr-only"}>
@@ -192,12 +195,16 @@ export default function CoachConnect({ connections }: { connections: CoachConnec
     result && CONFIRMED.has(result.outcome) && checked !== "unreadable" ? "text-golf-green" : result || checked === "unreadable" ? "text-amber-200" : "text-gray-300";
 
   return (
-    <section aria-labelledby="coach-connect-heading" className="bg-golf-surface border border-white/5 rounded-4xl p-6 mb-8">
-      <div className="flex items-center gap-3 mb-4">
+    // P21 (presentation only): on the narrowest (zoomed) screens the card's padding narrows, the heading moves below its icon only
+    // when there is less than 8rem beside it (on ordinary phones it stays beside the icon and wraps there), the saved-connections box gives up its own inset below 220px and the code field's
+    // letter-spacing narrows, so every word and the whole six-character code fit inside the card; a coach's name wider than the
+    // whole line wraps inside it. Type sizes are unchanged.
+    <section aria-labelledby="coach-connect-heading" className="bg-golf-surface border border-white/5 rounded-4xl p-3 min-[256px]:p-6 mb-8">
+      <div className="flex flex-wrap items-center gap-3 mb-4">
         <div className="w-10 h-10 bg-golf-green/10 rounded-2xl flex items-center justify-center shrink-0">
           <Link2 size={16} className="text-golf-green" aria-hidden="true" />
         </div>
-        <h2 id="coach-connect-heading" className="text-lg font-black text-white">Connect with your coach</h2>
+        <h2 id="coach-connect-heading" className="min-w-0 flex-1 basis-32 text-lg font-black text-white">Connect with your coach</h2>
       </div>
 
       {/* A1: once the page is refused for another (or no) account, neither the saved status nor the form stays usable */}
@@ -209,9 +216,9 @@ export default function CoachConnect({ connections }: { connections: CoachConnec
         tabIndex={-1}
         role="group"
         aria-labelledby="coach-connections-heading"
-        className="mb-6 rounded-2xl border border-white/5 bg-black/20 px-4 py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="mb-6 rounded-2xl border border-white/5 bg-black/20 px-3 min-[256px]:px-4 py-3 max-[219.98px]:border-0 max-[219.98px]:bg-transparent max-[219.98px]:px-0 max-[219.98px]:py-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
       >
-        <h3 id="coach-connections-heading" className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500 mb-1">
+        <h3 id="coach-connections-heading" className="text-[10px] font-bold uppercase tracking-wide min-[256px]:tracking-[0.2em] text-gray-400 mb-1">
           {STATUS_COPY.heading}
         </h3>
         {connections.state === "unreadable" ? (
@@ -230,7 +237,7 @@ export default function CoachConnect({ connections }: { connections: CoachConnec
             <p className="text-sm text-gray-300">{STATUS_COPY.connectedTo}</p>
             <ul className="mt-1 space-y-1">
               {connections.names.map((name, i) => (
-                <li key={i} className="text-sm font-semibold text-white">{name}</li>
+                <li key={i} className="text-sm font-semibold text-white break-words">{name}</li>
               ))}
             </ul>
           </div>

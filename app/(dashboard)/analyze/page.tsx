@@ -2305,21 +2305,21 @@ export default function AnalyzePage() {
             case without a preview keeps its own banner above. */}
         {previewUrl && error && (
           <div ref={previewErrorRef}
-            className="px-4 pt-3 pb-3 bg-black scroll-mt-[calc(4.5rem+env(safe-area-inset-top))] scroll-mb-[calc(5rem+env(safe-area-inset-bottom))]">
-            <div role="alert" className="bg-red-500/10 border border-red-500/40 p-4 rounded-xl flex items-start gap-3">
+            className="px-2 min-[256px]:px-4 pt-3 pb-3 bg-black [--banner-mt:calc(var(--shell-header)+env(safe-area-inset-top))] max-md:[@media(max-height:459px)]:[--banner-mt:env(safe-area-inset-top)] lg:[--banner-mt:env(safe-area-inset-top)] [--banner-mb:calc(var(--shell-nav)+env(safe-area-inset-bottom))] md:[--banner-mb:env(safe-area-inset-bottom)] scroll-mt-[calc(var(--banner-mt)-0.75rem)] scroll-mb-[calc(var(--banner-mb)-0.75rem)] min-[256px]:[@media(min-height:460px)]:scroll-mt-[var(--banner-mt)] min-[256px]:[@media(min-height:460px)]:scroll-mb-[var(--banner-mb)] md:scroll-mt-[var(--banner-mt)] md:scroll-mb-[var(--banner-mb)]">
+            <div role="alert" className="bg-red-500/10 border border-red-500/40 p-3 min-[320px]:p-4 rounded-xl flex flex-wrap min-[320px]:flex-nowrap items-start gap-3">
               <AlertCircle size={18} className="text-red-400 shrink-0 mt-0.5" />
-              <div className="min-w-0">
+              <div className="order-last basis-full min-[320px]:order-none min-[320px]:basis-auto min-w-0">
                 <p className="text-sm text-white">{error}</p>
                 {/* P18-A1: a clip that cannot be prepared yet (or at all) can be swapped for another without reloading */}
                 {(error === CLIP_TIMING_PENDING_MESSAGE || error === CLIP_TIMING_UNREADABLE_MESSAGE) && (
                   <button type="button" onClick={() => { setFile(null); setPreviewUrl(null); setResult(null); setError(null); }}
-                    className="mt-3 min-h-11 px-4 rounded-xl border border-white/15 text-xs font-bold text-white hover:bg-white/5">
+                    className="mt-3 min-h-11 px-4 rounded-xl border border-white/15 text-xs font-bold text-white hover:bg-white/5 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green scroll-mt-[calc(var(--banner-mt)+0.5rem)] scroll-mb-[calc(var(--banner-mb)+0.5rem)]">
                     Choose another video
                   </button>
                 )}
               </div>
               <button onClick={() => setError(null)} aria-label="Dismiss message"
-                className="ml-auto -my-3 -mr-3 shrink-0 flex items-center justify-center min-w-11 min-h-11 text-gray-500 hover:text-white">
+                className="ml-auto -my-3 -mr-3 shrink-0 flex items-center justify-center min-w-11 min-h-11 rounded-xl text-gray-500 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green scroll-mt-[calc(var(--banner-mt)+0.5rem)] scroll-mb-[calc(var(--banner-mb)+0.5rem)]">
                 <X size={16} />
               </button>
             </div>

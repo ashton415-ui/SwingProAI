@@ -38,11 +38,38 @@ function isShown(el: HTMLElement): boolean {
 const FOCUS_RING = "focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green";
 
 /** forced-colors mode (high contrast) paints the current page's green text and tint in the same system colours as every other
- *  item, so there the current page also gets a mark of its own; nothing changes in ordinary colours. Borders and underlines
- *  stay visible in that mode (the box size is unchanged: borders are inside the box). */
+ *  item, so there the current page also gets a mark of its own. Borders and underlines stay visible in that mode (the box size
+ *  is unchanged: borders are inside the box). */
 const CURRENT_TAB_FORCED = "forced-colors:aria-[current=page]:border-t-2";
 const CURRENT_RAIL_FORCED = "forced-colors:aria-[current=page]:border-2";
 const CURRENT_DRAWER_FORCED = "forced-colors:aria-[current=page]:underline";
+
+/** P21: in ordinary colours the current page is not told by colour alone either. The phone tab has a short bar along its top
+ *  edge, the rail icon a bar at the rail's left edge (a mark beside the icon, never a box like the focus ring) and the drawer
+ *  link an underline. The bars are drawn by a pseudo-element and the underline is a text decoration, so no control changes size
+ *  or position. The tab's bar is 4px tall, so 2px of it still shows below the 2px inset focus ring when the current tab has focus.
+ *  In forced-colors mode (where backgrounds are replaced) both bars are painted in the system text colour as well, alongside the
+ *  marks above, so there too the current page differs from a focused one by more than the ring's box. Below 256px the tabs
+ *  wrap into two rows (Progress, Analyze and Bag above the fourth tab and More); a tab of the lower row draws its bar along its
+ *  bottom edge instead, the bar's outer edge, so the mark never lies on the edge it shares with the tab above it. */
+const CURRENT_TAB_CUE = "before:absolute before:top-0 before:inset-x-2 before:h-1 before:rounded-b-full before:bg-golf-green forced-colors:before:forced-color-adjust-none forced-colors:before:bg-[color:CanvasText]";
+const CURRENT_TAB_CUE_LOWER_ROW = "max-[255.98px]:before:top-auto max-[255.98px]:before:bottom-0 max-[255.98px]:before:rounded-b-none max-[255.98px]:before:rounded-t-full";
+const CURRENT_RAIL_CUE = "before:absolute before:-left-2 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-golf-green forced-colors:before:forced-color-adjust-none forced-colors:before:bg-[color:CanvasText]";
+const CURRENT_DRAWER_CUE = "underline decoration-2 underline-offset-4";
+
+/** P21: whether a drawer link's activation closes the drawer where it is instead of navigating: an ordinary activation (a tap, a
+ *  primary-button click or Enter, none modified) of a link opened in this tab, not a download, whose URL is exactly the page
+ *  already shown (the same path, query and fragment). Such a navigation would change nothing and leave the drawer open; a
+ *  modified click (a new tab or window), another target, a download and every other URL are left to the link. */
+export function closesInPlace(
+  event: { defaultPrevented: boolean; button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean },
+  link: { href: string; target: string; hasAttribute(name: string): boolean },
+  currentHref: string,
+): boolean {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false;
+  if ((link.target && link.target !== "_self") || link.hasAttribute("download")) return false;
+  return link.href === currentHref;
+}
 
 /** runs as part of the commit that shows its values, before any of that commit's passive clean-ups (on the server there is no
  *  commit, so the ordinary effect is used there) */
@@ -116,6 +143,13 @@ export default function MobileDashboardNavigation({
   function closeDrawerInPlace() {
     closedInPlaceRef.current = true;
     setIsDrawerOpen(false);
+  }
+
+  /** P21: a drawer link activated for the page already shown closes the drawer where it is (see closesInPlace) */
+  function closeOnSamePage(event: ReactMouseEvent<HTMLAnchorElement>) {
+    if (!closesInPlace(event, event.currentTarget, window.location.href)) return;
+    event.preventDefault();
+    closeDrawerInPlace();
   }
 
   useCommitPhaseEffect(() => {
@@ -302,8 +336,8 @@ export default function MobileDashboardNavigation({
               href={item.href}
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
-              className={`${index < 3 ? "col-span-2" : "col-span-3"} flex-1 flex flex-col items-center justify-center gap-1 min-w-[44px] min-h-11 min-[256px]:min-h-16 text-[8px] font-black uppercase tracking-wide min-[320px]:tracking-widest transition-colors ${FOCUS_RING} ${CURRENT_TAB_FORCED} ${
-                active ? "text-golf-green" : "text-gray-500 hover:text-white"
+              className={`${index < 3 ? "col-span-2" : "col-span-3"} relative flex-1 flex flex-col items-center justify-center gap-1 min-w-[44px] min-h-11 min-[256px]:min-h-16 text-[8px] font-black uppercase tracking-wide min-[320px]:tracking-widest transition-colors ${FOCUS_RING} ${CURRENT_TAB_FORCED} ${
+                active ? `text-golf-green ${index < 3 ? "" : CURRENT_TAB_CUE_LOWER_ROW} ${CURRENT_TAB_CUE}` : "text-gray-400 hover:text-white"
               }`}
             >
               <Icon size={18} />
@@ -319,7 +353,7 @@ export default function MobileDashboardNavigation({
           aria-expanded={isDrawerOpen}
           aria-controls="mobile-nav-drawer"
           aria-label="More, open full navigation menu"
-          className={`col-span-3 flex-1 flex flex-col items-center justify-center gap-1 min-w-[44px] min-h-11 min-[256px]:min-h-16 text-[8px] font-black uppercase tracking-wide min-[320px]:tracking-widest text-gray-500 hover:text-white transition-colors ${FOCUS_RING}`}
+          className={`col-span-3 flex-1 flex flex-col items-center justify-center gap-1 min-w-[44px] min-h-11 min-[256px]:min-h-16 text-[8px] font-black uppercase tracking-wide min-[320px]:tracking-widest text-gray-400 hover:text-white transition-colors ${FOCUS_RING}`}
         >
           <Menu size={18} />
           <span>More</span>
@@ -342,8 +376,8 @@ export default function MobileDashboardNavigation({
               title={item.label}
               aria-label={item.label}
               aria-current={active ? "page" : undefined}
-              className={`flex items-center justify-center w-11 h-11 rounded-xl transition-colors ${FOCUS_RING} ${CURRENT_RAIL_FORCED} ${
-                active ? "text-golf-green bg-golf-green/10" : "text-gray-500 hover:text-white hover:bg-white/5"
+              className={`relative flex items-center justify-center w-11 h-11 rounded-xl transition-colors ${FOCUS_RING} ${CURRENT_RAIL_FORCED} ${
+                active ? `text-golf-green bg-golf-green/10 ${CURRENT_RAIL_CUE}` : "text-gray-400 hover:text-white hover:bg-white/5"
               }`}
             >
               <Icon size={20} />
@@ -357,7 +391,7 @@ export default function MobileDashboardNavigation({
           aria-expanded={isDrawerOpen}
           aria-controls="mobile-nav-drawer"
           aria-label="Open full navigation menu"
-          className={`flex items-center justify-center w-11 h-11 rounded-xl text-gray-500 hover:text-white hover:bg-white/5 transition-colors mt-auto ${FOCUS_RING}`}
+          className={`flex items-center justify-center w-11 h-11 rounded-xl text-gray-400 hover:text-white hover:bg-white/5 transition-colors mt-auto ${FOCUS_RING}`}
         >
           <Menu size={20} />
         </button>
@@ -384,7 +418,7 @@ export default function MobileDashboardNavigation({
             style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}
           >
             <div className="flex items-center justify-between gap-2 px-3 min-[220px]:px-5 py-4 border-b border-white/5">
-              <p className="min-w-0 text-[10px] font-black uppercase tracking-widest text-gray-500 truncate">{displayName}</p>
+              <p className="min-w-0 text-[10px] font-black uppercase tracking-widest text-gray-400 truncate">{displayName}</p>
               <button
                 ref={closeButtonRef}
                 type="button"
@@ -404,9 +438,10 @@ export default function MobileDashboardNavigation({
                   <Link
                     key={item.href}
                     href={item.href}
+                    onClick={closeOnSamePage}
                     aria-current={active ? "page" : undefined}
                     className={`flex items-center gap-2 min-[220px]:gap-3 px-2 min-[220px]:px-3 py-3 rounded-2xl min-h-[44px] text-[10px] font-black uppercase tracking-widest transition-colors ${FOCUS_RING} ${CURRENT_DRAWER_FORCED} ${
-                      active ? "text-golf-green bg-golf-green/10" : "text-gray-400 hover:text-white hover:bg-white/5"
+                      active ? `text-golf-green bg-golf-green/10 ${CURRENT_DRAWER_CUE}` : "text-gray-400 hover:text-white hover:bg-white/5"
                     }`}
                   >
                     <span className="text-golf-green shrink-0">
@@ -422,6 +457,7 @@ export default function MobileDashboardNavigation({
               <div className="px-2 min-[220px]:px-4 pt-2">
                 <Link
                   href={UPGRADE_CALLOUT.href}
+                  onClick={closeOnSamePage}
                   className={`flex items-center gap-2 min-[220px]:gap-3 px-2 min-[220px]:px-3 py-3 min-h-[44px] rounded-2xl text-golf-green font-black uppercase tracking-widest text-[10px] bg-golf-green/10 border border-golf-green/20 hover:bg-golf-green/15 transition-colors ${FOCUS_RING}`}
                 >
                   <CreditCard size={14} className="shrink-0" />
@@ -435,8 +471,9 @@ export default function MobileDashboardNavigation({
               <Link
                 href={PLAN_AND_BILLING.href}
                 aria-current={pathname === PLAN_AND_BILLING.href ? "page" : undefined}
+                onClick={closeOnSamePage}
                 className={`flex items-center gap-2 min-[220px]:gap-3 px-2 min-[220px]:px-3 py-3 rounded-2xl min-h-[44px] text-[10px] font-black uppercase tracking-widest transition-colors ${FOCUS_RING} ${CURRENT_DRAWER_FORCED} ${
-                  pathname === PLAN_AND_BILLING.href ? "text-golf-green bg-golf-green/10" : "text-gray-400 hover:text-white hover:bg-white/5"
+                  pathname === PLAN_AND_BILLING.href ? `text-golf-green bg-golf-green/10 ${CURRENT_DRAWER_CUE}` : "text-gray-400 hover:text-white hover:bg-white/5"
                 }`}
               >
                 <span className="text-golf-green shrink-0">
@@ -450,14 +487,14 @@ export default function MobileDashboardNavigation({
               <EndSessionForm
                 expectedUserId={userId}
                 expectedSession={endSessionLineage}
-                className={`flex items-center gap-2 min-[220px]:gap-3 px-2 min-[220px]:px-3 py-3 w-full min-h-[44px] rounded-2xl text-left text-gray-600 hover:text-white hover:bg-white/5 transition-colors text-[10px] font-black uppercase tracking-widest ${FOCUS_RING}`}
+                className={`flex items-center gap-2 min-[220px]:gap-3 px-2 min-[220px]:px-3 py-3 w-full min-h-[44px] rounded-2xl text-left text-gray-400 hover:text-white hover:bg-white/5 transition-colors text-[10px] font-black uppercase tracking-widest ${FOCUS_RING}`}
               >
                 <LogOut size={14} className="shrink-0" />
                 {SIGN_OUT.label}
               </EndSessionForm>
               <div className="flex items-center gap-2 px-1 min-[220px]:px-3 mt-4">
                 <Zap size={9} className="text-golf-green shrink-0" fill="currentColor" />
-                <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-gray-700">AI-Integrated Analysis</p>
+                <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-gray-400">AI-Integrated Analysis</p>
               </div>
             </div>
           </div>

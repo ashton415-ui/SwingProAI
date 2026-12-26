@@ -649,7 +649,9 @@ describe("frozen read-only dependencies", () => {
     // finalize route and owner checks unchanged.
     // AG-WEB-READY-10-P19-A1 (retargeted from 526c2914…): a currentTime read after the media ended that repeats the announced
     // duration is no evidence of how far the media went; the end is then the last source time sampled while the clip played.
-    ["app/(dashboard)/analyze/page.tsx", "29c5ccbd337ed662140e7945ed0361007d4b12c2863b300b408106816999baa2"],
+    // AG-WEB-READY-10-P21-A1 (retargeted from 29c5ccbd…): presentation classes only in the preview error banner (wrapping at
+    // narrow widths, arrival clear of the shell's bars and safe-area insets, visible focus); wording, handlers and timing unchanged.
+    ["app/(dashboard)/analyze/page.tsx", "2248d101ec8512948889e7a219dd048b663b1617eb15d50b8bb54134cf031740"],
     // AG-WEB-READY-10-P4 (QA): the four requests' definition left the page, so it is pinned here too — the sender, the
     // web endpoints' boundary, the four web endpoints and the build-time opt-in in next.config.mjs.
     ["lib/protected-web-requests.ts", "61a4cf5265eb017745584e404c875c0cbcdf96ee613faca4bf2740b93b1fbd01"],
