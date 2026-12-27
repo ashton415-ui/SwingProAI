@@ -93,7 +93,7 @@ export default async function UpgradePage({
     (typeof checkout === "string" ? CHECKOUT_NOTICES[checkout] ?? null : null);
 
   return (
-    <div className="px-6 py-10">
+    <div className="px-3 min-[256px]:px-6 py-10">
       <div className="max-w-6xl mx-auto">
         {/* Header */}
         <div className="text-center mb-12">
@@ -101,7 +101,7 @@ export default async function UpgradePage({
             <Zap size={10} fill="currentColor" />
             Choose Your Plan
           </div>
-          <h1 className="text-4xl md:text-6xl font-black italic tracking-tighter uppercase text-white">
+          <h1 className="text-2xl min-[200px]:text-4xl md:text-6xl font-black italic tracking-tighter uppercase text-white pr-[0.12em]">
             Unlock Your Game
           </h1>
           {isAdmin && CHECKOUT_AVAILABLE && (
@@ -131,17 +131,17 @@ export default async function UpgradePage({
 
         {/* Plan & Billing — server-decided; no billing identifier is rendered */}
         {canManage && (
-          <div className="max-w-xl mx-auto mb-12 bg-golf-surface rounded-5xl p-8 border border-golf-green/20">
+          <div className="max-w-xl mx-auto mb-12 bg-golf-surface rounded-3xl min-[320px]:rounded-5xl p-3 min-[200px]:p-4 min-[320px]:p-8 border border-golf-green/20">
             <p className="text-[10px] font-black uppercase tracking-[0.2em] text-golf-green">Plan &amp; Billing</p>
             {hasLiveSubscription ? (
               <>
-                <h2 className="text-2xl font-black italic tracking-tighter uppercase text-white mt-3">
+                <h2 className="text-base min-[220px]:text-xl min-[280px]:text-2xl font-black italic tracking-tighter uppercase text-white mt-3 pr-[0.12em]">
                   {currentPlanName ?? "Your plan"}
                 </h2>
                 <p className="text-sm text-gray-400 mt-1">{STATUS_COPY[status]}</p>
               </>
             ) : (
-              <h2 className="text-2xl font-black italic tracking-tighter uppercase text-white mt-3">
+              <h2 className="text-base min-[220px]:text-xl min-[280px]:text-2xl font-black italic tracking-tighter normal-case min-[200px]:uppercase text-white mt-3 pr-[0.12em]">
                 Your subscription has ended
               </h2>
             )}
@@ -166,18 +166,18 @@ export default async function UpgradePage({
             return (
               <div
                 key={plan.id}
-                className="relative bg-golf-surface rounded-5xl p-8 border border-white/5 flex flex-col"
+                className="relative bg-golf-surface rounded-3xl min-[320px]:rounded-5xl p-3 min-[200px]:p-4 min-[320px]:p-8 border border-white/5 flex flex-col"
               >
                 <div className="mb-8">
-                  <h3 className="text-2xl font-black italic tracking-tighter uppercase text-white">
+                  <h3 className="text-xl min-[200px]:text-2xl font-black italic tracking-tighter uppercase text-white">
                     {plan.name}
                   </h3>
-                  <p className="text-[9px] font-bold uppercase tracking-widest text-gray-600 mt-1">
+                  <p className="text-[9px] font-bold uppercase tracking-widest text-gray-400 mt-1">
                     {plan.target}
                   </p>
-                  <div className="flex items-end gap-1 mt-5">
-                    <span className="text-4xl font-mono font-black text-white">{plan.price}</span>
-                    <span className="text-gray-500 mb-1 text-sm">{plan.period}</span>
+                  <div className="flex flex-wrap items-end gap-x-1 mt-5 md:flex-col md:items-start xl:flex-row xl:items-end">
+                    <span className="text-2xl min-[200px]:text-4xl font-mono font-black text-white whitespace-nowrap">{plan.price}</span>
+                    <span className="text-gray-400 mb-1 text-sm whitespace-nowrap">{plan.period}</span>
                   </div>
                 </div>
 
@@ -188,11 +188,11 @@ export default async function UpgradePage({
                       {f}
                     </li>
                   ))}
-                  <li className="text-xs text-gray-600">Plan details are being updated.</li>
+                  <li className="text-xs text-gray-400">Plan details are being updated.</li>
                 </ul>
 
                 {isCurrent ? (
-                  <div className="w-full py-3.5 text-center bg-white/5 border border-white/10 text-gray-500 font-black uppercase tracking-widest rounded-2xl text-[10px]">
+                  <div className="w-full px-3 py-3.5 text-center bg-white/5 border border-white/10 text-gray-400 font-black uppercase tracking-widest rounded-2xl text-[10px]">
                     Current Plan
                   </div>
                 ) : CHECKOUT_AVAILABLE ? (
@@ -204,7 +204,7 @@ export default async function UpgradePage({
                 ) : (
                   <div
                     aria-disabled="true"
-                    className="w-full min-h-[44px] py-3.5 flex items-center justify-center text-center bg-white/5 border border-white/10 text-gray-500 font-black uppercase tracking-widest rounded-2xl text-[10px] cursor-not-allowed"
+                    className="w-full min-h-[44px] px-3 py-3.5 flex items-center justify-center text-center bg-white/5 border border-white/10 text-gray-400 font-black uppercase tracking-widest rounded-2xl text-[10px] cursor-not-allowed"
                   >
                     Temporarily unavailable
                   </div>
@@ -215,7 +215,7 @@ export default async function UpgradePage({
         </div>
         )}
 
-        <p className="text-center text-[10px] font-bold uppercase tracking-widest text-gray-700 mt-10">
+        <p className="text-center text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-10">
           Secured by Stripe
         </p>
       </div>
