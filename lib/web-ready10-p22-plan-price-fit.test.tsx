@@ -28,6 +28,17 @@ import colors from "tailwindcss/colors";
  *  - below 200 CSS px the ended heading reads in sentence case, from 200 in the parent's capitals; its DOM text, size steps,
  *    weight, italic and padding are unchanged, and the live plan heading keeps its capitals at every width.
  *
+ * AG-WEB-READY-10-P23 — plan status (B2, B4, D4, E1, F1 and F3 revised; G to J added). The page decides only from a profile row its
+ * own read returned:
+ *  - a missing row, an explicit query error or a thrown read shows fixed wording and one user-initiated full-page retry of the
+ *    fixed /upgrade route, and nothing else: no Free copy, plan card, price, notice, checkout or portal form, and nothing from the
+ *    failed read or the query; a restored read shows the real account view again in the same session;
+ *  - Next.js control flow and session failures still reach the framework;
+ *  - a canceled subscription never marks a plan current: the stale tier's card keeps its inert slot, labelled "Plan ended", and
+ *    every valid row keeps its forms and destinations, with checkout held and with it (test-only) available;
+ *  - the layout and the page each judge their own read (one may succeed while the other fails); the layout's neutral badge
+ *    reaches 4.5:1 on its composited background.
+ *
  * No network, no Stripe, no database. Every identifier is synthetic.
  */
 
@@ -36,13 +47,27 @@ import colors from "tailwindcss/colors";
 
 type Profile = { subscription_status: string; subscription_tier: string; role: string; stripe_customer_id: string | null };
 
+/** P23: how a profile read answers: its row (or no row when the profile is null), an explicit query error, PostgREST's no-row
+ * error, a rejection, a throw while the query is built, a rejection carrying Next.js control flow, the row together with a query
+ * error, or a value that is not a row */
+type Answer = "row" | "error" | "no-row" | "throw" | "build-throw" | "signal" | "row-and-error" | "not-a-row";
+
 const state = vi.hoisted(() => ({
-  session: { user: { id: "user_TEST_P22_0001" } } as { user: { id: string } } | null,
+  session: { user: { id: "user_TEST_P22_0001" } } as { user: { id: string; email?: string }; access_token?: string } | null,
   profile: null as Record<string, unknown> | null,
   /** every profile read the page makes: table, columns and filter */
   reads: [] as string[],
   /** null: the shipped hold; true: the checkout-available branch, for E only */
   checkout: null as boolean | null,
+  /** P23: each read's answer by the columns it selects ("*": every read); unset: the row */
+  answers: {} as Record<string, "row" | "error" | "no-row" | "throw" | "build-throw" | "signal" | "row-and-error" | "not-a-row">,
+  /** P23: the value a "signal" answer rejects with */
+  signal: null as unknown,
+  /** P23: session verification or client construction fails with this value */
+  sessionThrow: undefined as unknown,
+  clientThrow: undefined as unknown,
+  /** P23: the failure details a failed read carries; none may reach the markup */
+  leak: { message: "p23-leak-message: relation users", code: "P23LEAK", details: "p23-leak-details", hint: "p23-leak-hint" },
 }));
 
 vi.mock("server-only", () => ({}));
@@ -61,25 +86,49 @@ vi.mock("next/navigation", () => ({
   redirect: (url: string) => {
     throw new Error(`redirect:${url}`);
   },
+  // P23: the layout's navigation (rendered around the page in I) reads the route
+  usePathname: () => "/upgrade",
+  useRouter: () => ({ push: () => undefined, replace: () => undefined, refresh: () => undefined, prefetch: () => undefined, back: () => undefined }),
 }));
 
 vi.mock("@/utils/supabase/server", () => ({
-  getServerSession: async () => state.session,
-  createClient: async () => ({
-    from: (table: string) => ({
-      select: (columns: string) => ({
-        eq: (column: string, value: string) => ({
-          single: async () => {
-            state.reads.push(`${table}|${columns}|${column}=${value}`);
-            return { data: state.profile ? { ...state.profile } : null, error: null };
+  getServerSession: async () => {
+    if (state.sessionThrow !== undefined) throw state.sessionThrow;
+    return state.session;
+  },
+  createClient: async () => {
+    if (state.clientThrow !== undefined) throw state.clientThrow;
+    return {
+      from: (table: string) => ({
+        select: (columns: string) => ({
+          eq: (column: string, value: string) => {
+            const answer = state.answers[columns] ?? state.answers["*"] ?? "row";
+            if (answer === "build-throw") {
+              state.reads.push(`${table}|${columns}|${column}=${value}`);
+              throw new TypeError(`p23-thrown while the query is built: ${state.leak.message}`);
+            }
+            return {
+              single: async () => {
+                state.reads.push(`${table}|${columns}|${column}=${value}`);
+                if (answer === "throw") throw Object.assign(new Error(`p23-thrown ${state.leak.message}`), { code: state.leak.code });
+                if (answer === "signal") throw state.signal;
+                if (answer === "error") return { data: null, error: { ...state.leak } };
+                if (answer === "row-and-error") return { data: state.profile ? { ...state.profile } : null, error: { ...state.leak } };
+                if (answer === "not-a-row") return { data: "p23-not-a-row", error: null };
+                if (answer === "no-row")
+                  return { data: null, error: { code: "PGRST116", message: "JSON object requested, multiple (or no) rows returned", details: "The result contains 0 rows", hint: null } };
+                return { data: state.profile ? { ...state.profile } : null, error: null };
+              },
+            };
           },
         }),
       }),
-    }),
-  }),
+    };
+  },
 }));
 
 import UpgradePage from "@/app/(dashboard)/upgrade/page";
+import DashboardLayout from "@/app/(dashboard)/layout";
 import { CHECKOUT_AVAILABLE } from "@/lib/billing/checkout-availability";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -157,6 +206,10 @@ beforeEach(() => {
   state.profile = null;
   state.reads = [];
   state.checkout = null;
+  state.answers = {};
+  state.signal = null;
+  state.sessionThrow = undefined;
+  state.clientThrow = undefined;
 });
 
 // ─── A. Every price is whole and belongs to its own card ──────────────────────
@@ -240,14 +293,15 @@ describe("P22 — B. membership states", () => {
     });
   }
 
-  it("B2. ended: the panel says the subscription has ended, Manage billing stays, and the cards return with the plan marked current", async () => {
+  it("B2. ended: the panel says the subscription has ended, Manage billing stays, and the cards return with the old plan's inert slot reading \"Plan ended\", never current (P23)", async () => {
     const html = await render({ subscription_status: "canceled", subscription_tier: "birdie", stripe_customer_id: CUSTOMER });
     const t = texts(html);
     const at = t.indexOf("Plan & Billing");
     expect(t.slice(at, at + 3)).toEqual(["Plan & Billing", "Your subscription has ended", "Manage billing"]);
     expect(html.match(MANAGE)).toHaveLength(1);
     const [par, birdie, eagle] = cardsOf(html);
-    expect(birdie).toContain(">Current Plan<");
+    expect(birdie).toContain(">Plan ended<");
+    expect(html).not.toContain("Current Plan");
     expect(birdie).not.toContain("aria-disabled");
     for (const card of [par, eagle]) expect(card).toMatch(/aria-disabled="true"[^>]*>Temporarily unavailable</);
   });
@@ -263,13 +317,12 @@ describe("P22 — B. membership states", () => {
     }
   });
 
-  it("B4. a free golfer and a missing profile: no panel, three unavailable plans", async () => {
-    for (const profile of [{}, null]) {
-      const html = await render(profile);
-      expect(html).not.toContain("Plan &amp; Billing");
-      expect(html.match(/>Temporarily unavailable</g)).toHaveLength(3);
-      expect(html).not.toContain("Current Plan");
-    }
+  it("B4. a free golfer: no panel, three unavailable plans (P23: a missing profile is no longer shown as free; see G)", async () => {
+    const html = await render({});
+    expect(html).not.toContain("Plan &amp; Billing");
+    expect(html.match(/>Temporarily unavailable</g)).toHaveLength(3);
+    expect(html).not.toContain("Current Plan");
+    expect(html).toContain(PAUSED_MESSAGE);
   });
 
   it("B5. an administrator sees no live-checkout badge while checkout is held", async () => {
@@ -395,8 +448,12 @@ describe("P22 — D. layout contract", () => {
     const pills = Array.from(free.matchAll(/<div aria-disabled="true" class="([^"]*)">Temporarily unavailable<\/div>/g), (m) => tokens(m[1]!));
     expect(pills).toHaveLength(3);
     for (const p of pills) expect(p).toContain("px-3");
-    const current = ended.match(/<div class="([^"]*)">Current Plan<\/div>/);
-    expect(tokens(current?.[1] ?? "")).toEqual(expect.arrayContaining(["w-full", "px-3", "text-center"]));
+    // P23: the current-plan slot (an ineligible active account's own plan) and the ended plan's slot keep the same inset
+    const ineligible = await render({ subscription_status: "active", subscription_tier: "eagle" });
+    for (const [html, label] of [[ineligible, "Current Plan"], [ended, "Plan ended"]] as const) {
+      const slot = html.match(new RegExp(`<div class="([^"]*)">${label}</div>`));
+      expect(tokens(slot?.[1] ?? ""), label).toEqual(expect.arrayContaining(["w-full", "px-3", "text-center"]));
+    }
   });
 });
 
@@ -422,11 +479,21 @@ describe("P22 — E. checkout available", () => {
     });
     const ended = await render({ subscription_status: "canceled", subscription_tier: "birdie", stripe_customer_id: CUSTOMER });
     const [par, birdie, eagle] = cardsOf(ended);
-    expect(birdie).toContain(">Current Plan<");
+    // P23: the ended plan's card keeps its inert slot, now reading "Plan ended"; it is never turned into a purchase control
+    expect(birdie).toContain(">Plan ended<");
+    expect(ended).not.toContain("Current Plan");
     expect(birdie).not.toContain("<form");
     expect(par).toContain(">Get Par<");
     expect(eagle).toContain(">Get Eagle<");
     expect(ended.match(/action="\/api\/stripe\/portal"/g)).toHaveLength(1);
+    // the current plan stays marked for an account whose plan is live (an active subscription without a customer)
+    const ineligible = await render({ subscription_status: "active", subscription_tier: "eagle" });
+    const [ipar, ibirdie, ieagle] = cardsOf(ineligible);
+    expect(ieagle).toContain(">Current Plan<");
+    expect(ieagle).not.toContain("<form");
+    expect(ipar).toContain(">Get Par<");
+    expect(ibirdie).toContain(">Get Birdie<");
+    expect(ineligible).not.toContain("/api/stripe/portal");
   });
 });
 
@@ -451,10 +518,12 @@ const READABLE = "text-gray-400";
 const DIMMER = /^text-gray-(500|600|700|800|900|950)$/;
 
 describe("P22-A1 — F. readability", () => {
-  it("F1. the descriptor, period, update note, Current Plan and paused labels and the footer use the readable grey", async () => {
+  it("F1. the descriptor, period, update note, Current Plan, Plan ended and paused labels and the footer use the readable grey", async () => {
     const ended = await render({ subscription_status: "canceled", subscription_tier: "birdie", stripe_customer_id: CUSTOMER });
     const free = await render({});
-    for (const html of [free, ended]) {
+    // P23: "Current Plan" is shown for a live plan (an active subscription without a customer); an ended plan reads "Plan ended"
+    const ineligible = await render({ subscription_status: "active", subscription_tier: "eagle" });
+    for (const html of [free, ended, ineligible]) {
       cardsOf(html).forEach((card, i) => {
         const plan = PLANS[i]!;
         expect(card, plan.name).not.toBeNull();
@@ -465,16 +534,18 @@ describe("P22-A1 — F. readability", () => {
         expect(tokens(rows[0]![4]!), `${plan.name} period`).toContain(READABLE);
         const note = card!.match(/<li class="([^"]*)">Plan details are being updated\.<\/li>/);
         expect(tokens(note?.[1] ?? ""), `${plan.name} update note`).toContain(READABLE);
-        const control = card!.match(/<div (?:aria-disabled="true" )?class="([^"]*)">(Current Plan|Temporarily unavailable)<\/div>/);
+        const control = card!.match(/<div (?:aria-disabled="true" )?class="([^"]*)">(Current Plan|Plan ended|Temporarily unavailable)<\/div>/);
         expect(control, `${plan.name} control`).not.toBeNull();
         expect(tokens(control![1]!), `${plan.name} ${control![2]}`).toContain(READABLE);
       });
       const footer = html.match(/<p class="([^"]*)">Secured by Stripe<\/p>/);
       expect(tokens(footer?.[1] ?? ""), "footer").toContain(READABLE);
     }
-    // the ended account's own plan is the one marked current; the free golfer's plans are all paused
-    const controls = (html: string) => cardsOf(html).map((c) => c?.match(/>(Current Plan|Temporarily unavailable)</)?.[1]);
-    expect(controls(ended)).toEqual(["Temporarily unavailable", "Current Plan", "Temporarily unavailable"]);
+    // P23: the ended account's old plan reads "Plan ended" (never current); a live plan is marked current; the free golfer's
+    // plans are all paused
+    const controls = (html: string) => cardsOf(html).map((c) => c?.match(/>(Current Plan|Plan ended|Temporarily unavailable)</)?.[1]);
+    expect(controls(ended)).toEqual(["Temporarily unavailable", "Plan ended", "Temporarily unavailable"]);
+    expect(controls(ineligible)).toEqual(["Temporarily unavailable", "Temporarily unavailable", "Current Plan"]);
     expect(controls(free)).toEqual(["Temporarily unavailable", "Temporarily unavailable", "Temporarily unavailable"]);
     // no dimmer grey is left anywhere on the page
     const all = Array.from(code(UPGRADE).matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g), (m) => tokens(m[1] ?? m[2] ?? "")).flat();
@@ -516,8 +587,12 @@ describe("P22-A1 — F. readability", () => {
       expect(tokens(html.match(/<div class="(inline-flex [^"]*)"><svg [^>]*>[\s\S]*?<\/svg>Choose Your Plan<\/div>/)?.[1] ?? "")).toContain("text-golf-green");
       expect(tokens(html.match(/<div role="status" class="([^"]*)">New memberships are temporarily paused/)?.[1] ?? "")).toContain("text-golf-green");
     }
-    const current = ended.match(/<div class="([^"]*)">Current Plan<\/div>/);
+    // P23: the live plan's "Current Plan" slot and the ended plan's "Plan ended" slot share the same inert treatment
+    const ineligible = await render({ subscription_status: "active", subscription_tier: "eagle" });
+    const current = ineligible.match(/<div class="([^"]*)">Current Plan<\/div>/);
     expect(tokens(current?.[1] ?? "")).toEqual(expect.arrayContaining(["bg-white/5", "border-white/10", READABLE]));
+    const endedSlot = ended.match(/<div class="([^"]*)">Plan ended<\/div>/);
+    expect(endedSlot?.[1]).toBe(current?.[1]);
     expect(tokens(ended.match(/<p class="([^"]*)">Plan &amp; Billing<\/p>/)?.[1] ?? "")).toContain("text-golf-green");
     expect(tokens(ended.match(/<button type="submit" class="([^"]*)">/)?.[1] ?? "")).toEqual(expect.arrayContaining(["bg-golf-green", "text-golf-dark"]));
   });
@@ -544,5 +619,347 @@ describe("P22-A1 — F. readability", () => {
     expect(src.match(/min-\[200px\]:uppercase/g)).toHaveLength(1);
     expect(src).toMatch(/\bmin-\[200px\]:p-4\b/);
     expect(src).toMatch(/\bmin-\[200px\]:text-4xl\b/);
+  });
+});
+
+// ─── G. P23 — a profile read that fails ───────────────────────────────────────
+
+const FAILED = "We couldn't load your plan.";
+const PAGE_COLUMNS = "subscription_status, subscription_tier, role, stripe_customer_id";
+const LAYOUT_COLUMNS = "full_name, display_name, subscription_status, subscription_tier, role";
+/** a row a failed read must never be decided from: an administrator with a live paid plan and a customer */
+const PAID: Partial<Profile> = { subscription_status: "active", subscription_tier: "eagle", role: "admin", stripe_customer_id: CUSTOMER };
+/** what the failure view never shows: plan, price, membership, notice, billing or checkout copy and controls */
+const NOT_IN_FAILURE = [
+  "Free", "free", "Par", "Birdie", "Eagle", "$", "/ month", "Current Plan", "Plan ended", "Temporarily unavailable", "Manage billing",
+  "subscription", "Choose Your Plan", "Unlock Your Game", "Secured by Stripe", "Admin View", "/api/stripe", "checkout", "portal",
+  'role="status"', "<form", "<button", "<input", "<script", "<meta", "http-equiv",
+];
+/** nothing from the failed read, the query or the account's identifiers */
+const LEAKS = () => [
+  state.leak.message, state.leak.code, state.leak.details, state.leak.hint, "p23-thrown", "p23-not-a-row", "PGRST116", "users", "stripe_customer_id",
+  "subscription_status", "subscription_tier", USER_ID, CUSTOMER, "cus_",
+];
+
+/** the failure view: exactly its fixed text, one alert, one retry link to the fixed route, and nothing else */
+function expectPlanUnavailable(html: string) {
+  expect(texts(html)).toEqual(["Plan & Billing", FAILED, "Try again"]);
+  expect(html.match(/role="alert"[^>]*>We couldn&#x27;t load your plan\.</g)).toHaveLength(1);
+  const links = Array.from(html.matchAll(/<a\b[^>]*>/g), (m) => m[0]);
+  expect(links).toHaveLength(1);
+  const link = links[0]!.match(/^<a href="([^"]*)" class="([^"]*)">$/);
+  expect(link?.[1]).toBe("/upgrade");
+  expect(tokens(link?.[2] ?? "")).toEqual(expect.arrayContaining(["inline-flex", "items-center", "min-h-[44px]"]));
+  expect(html).toMatch(/<a href="\/upgrade" class="[^"]*">Try again<\/a>/);
+  for (const s of NOT_IN_FAILURE) expect(html, s).not.toContain(s);
+  expect(LEAKS().filter((s) => html.includes(s))).toEqual([]);
+  // the title uses the page's own heading steps, which fit from 160 CSS px; nothing clips, hides or truncates
+  const h1 = tokens(html.match(/<h1 class="([^"]*)"/)?.[1] ?? "");
+  expect(h1).toEqual(expect.arrayContaining(["text-2xl", "min-[200px]:text-4xl", "md:text-6xl", "pr-[0.12em]"]));
+  for (const cls of Array.from(html.matchAll(/class="([^"]*)"/g), (m) => m[1]!)) expect(forbidden(tokens(cls)), cls).toEqual([]);
+}
+
+describe("P23 — G. a profile read that fails", () => {
+  const CASES: [string, Answer, Partial<Profile> | null][] = [
+    ["a missing row (no data and no error)", "row", null],
+    ["no row, as PostgREST reports it", "no-row", PAID],
+    ["an explicit query error", "error", PAID],
+    ["a rejected read", "throw", PAID],
+    ["a read that throws while it is built", "build-throw", PAID],
+    ["a row returned together with a query error (the row is never used)", "row-and-error", PAID],
+    ["a value that is not a row", "not-a-row", PAID],
+  ];
+  for (const [label, answer, profile] of CASES) {
+    it(`G1. ${label}: the fixed wording, one retry of /upgrade, and no plan, price, notice, form or detail of the failure`, async () => {
+      state.answers = { "*": answer };
+      expectPlanUnavailable(await render(profile));
+      expect(state.reads).toEqual([`users|${PAGE_COLUMNS}|id=${USER_ID}`]);
+    });
+  }
+
+  it("G2. query parameters are neither reflected nor turned into notices: the failure view is the same for every URL", async () => {
+    state.answers = { "*": "error" };
+    const plain = await render(PAID);
+    const cases: Record<string, string | string[]>[] = [
+      { billing: "unavailable" }, { checkout: "processing" }, { checkout: "existing-subscription" },
+      { billing: "auth-unavailable", checkout: "paused" }, { checkout: "<script>x</script>" }, { billing: ["unavailable", "x"] },
+    ];
+    for (const params of cases) expect(await render(PAID, params), JSON.stringify(params)).toBe(plain);
+  });
+
+  it("G3. the retry is a plain link (a full page load of the fixed route, made only when pressed); nothing retries by itself", async () => {
+    state.answers = { "*": "throw" };
+    const html = await render(PAID);
+    expect(html).not.toMatch(/<script|<meta|http-equiv|refresh|onload|autofocus/i);
+    const src = code(UPGRADE);
+    expect(src).not.toMatch(/from "next\/link"|useRouter|router\.|location\.|setTimeout|setInterval|revalidate|<meta/);
+    expect(src.match(/<a href="\/upgrade"/g)).toHaveLength(1);
+    expect(src).not.toMatch(/^\s*["']use client["']/m);
+  });
+
+  it("G4. a restored read shows the real account view again in the same session, with no sign-in", async () => {
+    const accounts: Partial<Profile>[] = [
+      {},
+      { subscription_status: "canceled", subscription_tier: "birdie", stripe_customer_id: CUSTOMER },
+      { subscription_status: "active", subscription_tier: "birdie", stripe_customer_id: CUSTOMER },
+    ];
+    for (const profile of accounts) {
+      state.reads = [];
+      state.answers = {};
+      // the account view before any read failed
+      const before = await render(profile);
+      state.answers = { "*": "error" };
+      expectPlanUnavailable(await render(profile));
+      state.answers = {};
+      const restored = await render(profile);
+      // the restored view is that same view, byte for byte
+      expect(restored).toBe(before);
+      expect(restored).not.toContain(FAILED.replace("'", "&#x27;"));
+      expect(state.reads).toEqual(Array(3).fill(`users|${PAGE_COLUMNS}|id=${USER_ID}`));
+    }
+    expect(texts(await render(accounts[1]!))).toContain("Your subscription has ended");
+    expect(texts(await render(accounts[2]!)).slice(0, 8)).toEqual(expect.arrayContaining(["Birdie", "Active", "Manage billing"]));
+  });
+
+  it("G5. Next.js control flow raised during the read, and session or client failures, reach the framework unchanged", async () => {
+    for (const digest of ["NEXT_REDIRECT;replace;/login;307;", "NEXT_NOT_FOUND", "DYNAMIC_SERVER_USAGE"]) {
+      const signal = Object.assign(new Error("p23 framework signal"), { digest });
+      state.signal = signal;
+      state.answers = { "*": "signal" };
+      await expect(render(PAID), digest).rejects.toBe(signal);
+    }
+    state.answers = {};
+    state.reads = [];
+    const verification = new Error("p23 verification unavailable");
+    state.sessionThrow = verification;
+    await expect(render(PAID)).rejects.toBe(verification);
+    state.sessionThrow = undefined;
+    const client = new Error("p23 client unavailable");
+    state.clientThrow = client;
+    await expect(render(PAID)).rejects.toBe(client);
+    expect(state.reads).toEqual([]);
+  });
+
+  it("G6. with checkout available (test-only), the failure view is the same: no checkout form and no live-checkout badge", async () => {
+    state.answers = { "*": "error" };
+    const held = await render(PAID);
+    state.checkout = true;
+    const available = await render(PAID);
+    expect(available).toBe(held);
+    expectPlanUnavailable(available);
+  });
+
+  it("G8. on short screens (the shell's own 459 px height step) the spacing tightens so the message starts on the first screen; the retry's transparent border is what forced colours paint as its outline", async () => {
+    state.answers = { "*": "error" };
+    const html = await render(PAID);
+    const classOf = (re: RegExp) => tokens(html.match(re)?.[1] ?? "");
+    expect(classOf(/^<div class="([^"]*)"/)).toEqual(expect.arrayContaining(["py-10", "[@media(max-height:459px)]:py-4"]));
+    expect(classOf(/<p role="alert" class="([^"]*)"/)).toEqual(expect.arrayContaining(["mt-8", "[@media(max-height:459px)]:mt-4"]));
+    expect(classOf(/<a href="\/upgrade" class="([^"]*)"/)).toEqual(
+      expect.arrayContaining(["mt-6", "[@media(max-height:459px)]:mt-4", "border", "border-transparent", "min-h-[44px]"]),
+    );
+    // the heading keeps the page's own size steps; only spacing follows the height step the shell uses for its short-screen header
+    expect(classOf(/<h1 class="([^"]*)"/)).toEqual(expect.arrayContaining(["text-2xl", "min-[200px]:text-4xl", "md:text-6xl"]));
+    expect(read("components/navigation/MobileDashboardNavigation.tsx")).toContain("[@media(max-height:459px)]");
+  });
+
+  it("G7. account switching: the next account's failed read shows nothing of the previous account; its restored read shows its own", async () => {
+    const OTHER = "user_TEST_P23_0002";
+    const ended = { subscription_status: "canceled", subscription_tier: "birdie", stripe_customer_id: CUSTOMER };
+    expect(await render(ended)).toContain("Your subscription has ended");
+    state.session = { user: { id: OTHER } };
+    state.answers = { "*": "error" };
+    const failed = await render(ended);
+    expectPlanUnavailable(failed);
+    expect(failed).not.toContain(OTHER);
+    state.answers = {};
+    const own = await render({});
+    expect(own.match(/>Temporarily unavailable</g)).toHaveLength(3);
+    expect(own).not.toContain("Your subscription has ended");
+    expect(state.reads).toEqual([`users|${PAGE_COLUMNS}|id=${USER_ID}`, `users|${PAGE_COLUMNS}|id=${OTHER}`, `users|${PAGE_COLUMNS}|id=${OTHER}`]);
+  });
+});
+
+// ─── H. P23 — an ended plan is never current ──────────────────────────────────
+
+describe("P23 — H. an ended plan is never current", () => {
+  const MANAGE = /<form method="POST" action="\/api\/stripe\/portal"[^>]*><button type="submit"[^>]*>/g;
+  for (const customer of [CUSTOMER, null]) {
+    const who = customer ? "with an eligible customer" : "without a customer";
+    it(`H1. canceled with tier none, ${who}: no plan is marked current or ended; three unavailable plans; Manage billing only for a former subscriber`, async () => {
+      const html = await render({ subscription_status: "canceled", subscription_tier: "none", stripe_customer_id: customer });
+      expect(html).not.toContain("Current Plan");
+      expect(html).not.toContain("Plan ended");
+      expect(html.match(/>Temporarily unavailable</g)).toHaveLength(3);
+      expect(html.match(MANAGE)?.length ?? 0).toBe(customer ? 1 : 0);
+      expect(html.includes("Your subscription has ended")).toBe(customer !== null);
+    });
+    for (const tier of ["par", "birdie", "eagle"] as const) {
+      it(`H2. canceled with the stale tier ${tier}, ${who}: that card's inert slot reads "Plan ended"; nothing is current, live or purchasable`, async () => {
+        const html = await render({ subscription_status: "canceled", subscription_tier: tier, stripe_customer_id: customer });
+        cardsOf(html).forEach((card, i) => {
+          const plan = PLANS[i]!;
+          expect(card, plan.name).not.toBeNull();
+          if (plan.id === tier) {
+            expect(card, plan.name).toMatch(/<div class="[^"]*">Plan ended<\/div>/);
+            expect(card, plan.name).not.toMatch(/aria-disabled|<form|<button/);
+          } else expect(card, plan.name).toMatch(/aria-disabled="true"[^>]*>Temporarily unavailable</);
+        });
+        expect(html).not.toContain("Current Plan");
+        expect(html.match(/>Plan ended</g)).toHaveLength(1);
+        const t = texts(html);
+        for (const s of ["Active", "Free trial", "Your plan", "Payment past due. Update your payment method in Manage billing."]) expect(t, s).not.toContain(s);
+        expect(html).not.toMatch(/<h2 [^>]*>(Par|Birdie|Eagle)<\/h2>/);
+        expect(html.match(MANAGE)?.length ?? 0).toBe(customer ? 1 : 0);
+        expect(html.includes("Your subscription has ended")).toBe(customer !== null);
+        for (const s of [CUSTOMER, "cus_", USER_ID]) expect(html, s).not.toContain(s);
+      });
+    }
+  }
+
+  it("H3. a pending cancellation (the subscription stays active until its period ends) is still the live plan; only canceled has ended", async () => {
+    const pending = await render({ subscription_status: "active", subscription_tier: "birdie", stripe_customer_id: CUSTOMER });
+    const t = texts(pending);
+    const at = t.indexOf("Plan & Billing");
+    expect(t.slice(at, at + 4)).toEqual(["Plan & Billing", "Birdie", "Active", "Manage billing"]);
+    expect(pending).not.toMatch(/ended/i);
+    const canceled = await render({ subscription_status: "canceled", subscription_tier: "birdie", stripe_customer_id: CUSTOMER });
+    expect(canceled).toContain("Your subscription has ended");
+    expect(texts(canceled)).not.toContain("Active");
+  });
+
+  /** every form on the page: its destination, and for checkout the plan it sends */
+  const forms = (html: string) =>
+    Array.from(html.matchAll(/<form method="POST" action="([^"]*)"[^>]*>(?:<input type="hidden" name="plan" value="([^"]*)"\/>)?/g), (m) =>
+      m[2] ? `${m[1]}#${m[2]}` : m[1]!,
+    );
+  const PORTAL = "/api/stripe/portal";
+  const BUY = { par: "/api/stripe/checkout#par", birdie: "/api/stripe/checkout#birdie", eagle: "/api/stripe/checkout#eagle" };
+  const ALL = [BUY.par, BUY.birdie, BUY.eagle];
+  // [account, row, forms while checkout is held, forms with checkout available (test-only)] — the parent's forms for every valid row
+  const ROWS: [string, Partial<Profile>, string[], string[]][] = [
+    ["a free golfer", {}, [], ALL],
+    ["an administrator", { role: "admin" }, [], ALL],
+    ["active with a customer", { subscription_status: "active", subscription_tier: "birdie", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL]],
+    ["trialing with a customer", { subscription_status: "trialing", subscription_tier: "eagle", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL]],
+    ["past due with a customer", { subscription_status: "past_due", subscription_tier: "par", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL]],
+    ["active on a tier the page does not sell", { subscription_status: "active", subscription_tier: "coach_pro", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL]],
+    ["active without a customer", { subscription_status: "active", subscription_tier: "eagle" }, [], [BUY.par, BUY.birdie]],
+    ["active with a blank customer", { subscription_status: "active", subscription_tier: "eagle", stripe_customer_id: "   " }, [], [BUY.par, BUY.birdie]],
+    ["past due without a customer", { subscription_status: "past_due", subscription_tier: "birdie" }, [], [BUY.par, BUY.eagle]],
+    ["canceled, tier none, with a customer", { subscription_status: "canceled", subscription_tier: "none", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL, ...ALL]],
+    ["canceled, tier none, without a customer", { subscription_status: "canceled", subscription_tier: "none" }, [], ALL],
+    ["canceled, stale par, with a customer", { subscription_status: "canceled", subscription_tier: "par", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL, BUY.birdie, BUY.eagle]],
+    ["canceled, stale birdie, without a customer", { subscription_status: "canceled", subscription_tier: "birdie" }, [], [BUY.par, BUY.eagle]],
+    ["canceled, stale eagle, with a customer", { subscription_status: "canceled", subscription_tier: "eagle", stripe_customer_id: CUSTOMER }, [PORTAL], [PORTAL, BUY.par, BUY.birdie]],
+    ["no status with a stored tier", { subscription_status: "none", subscription_tier: "birdie" }, [], [BUY.par, BUY.eagle]],
+  ];
+  for (const [label, row, held, available] of ROWS) {
+    it(`H4. ${label}: the same forms and destinations, with checkout held and with it available`, async () => {
+      expect(forms(await render(row))).toEqual(held);
+      state.checkout = true;
+      expect(forms(await render(row))).toEqual(available);
+    });
+  }
+});
+
+// ─── I. P23 — the layout and the page each judge their own read ───────────────
+
+const EMAIL = "p23-golfer@example.invalid";
+const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const TOKEN = `${b64({ alg: "none" })}.${b64({ sub: USER_ID, session_id: "p23-session", exp: 4_000_000_000 })}.synthetic`;
+
+/** one request: the dashboard layout around the page, each making its own profile read */
+async function renderShell(profile: Partial<Profile> & { display_name?: string | null }, answers: Record<string, Answer>) {
+  state.session = { user: { id: USER_ID, email: EMAIL }, access_token: TOKEN };
+  state.profile = { subscription_status: "none", subscription_tier: "none", role: "golfer", stripe_customer_id: null, display_name: "Avery Fairway", full_name: null, ...profile };
+  state.answers = answers;
+  const page = await UpgradePage({ searchParams: {} });
+  const shell = await DashboardLayout({ children: page });
+  const html = renderToStaticMarkup(shell as React.ReactElement);
+  const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+  const badge = (tag: "header" | "aside") => {
+    const start = html.indexOf(`<${tag}`);
+    const part = html.slice(start, html.indexOf(`</${tag}>`, start));
+    const m = part.match(/<span class="(text-\[(?:8|9)px\] font-black uppercase tracking-widest px-2 py-0\.5 rounded-full border shrink-0 [^"]*)">([^<]*)<\/span>/);
+    return { classes: tokens(m?.[1] ?? ""), label: m ? unescape(m[2]!) : null };
+  };
+  return { html, main, badges: [badge("header"), badge("aside")] };
+}
+
+describe("P23 — I. the layout and the page each judge their own read", () => {
+  const ACTIVE: Partial<Profile> = { subscription_status: "active", subscription_tier: "birdie", stripe_customer_id: CUSTOMER };
+  const bothReads = [`users|${LAYOUT_COLUMNS}|id=${USER_ID}`, `users|${PAGE_COLUMNS}|id=${USER_ID}`].sort();
+
+  it("I1. the layout's read succeeds and the page's fails: the real badge and name above, the failure view in the page", async () => {
+    const { html, main, badges } = await renderShell(ACTIVE, { [PAGE_COLUMNS]: "error" });
+    expect(badges.map((b) => b.label)).toEqual(["Birdie", "Birdie"]);
+    expect(html).toContain("Avery Fairway");
+    expectPlanUnavailable(main);
+    expect([...state.reads].sort()).toEqual(bothReads);
+  });
+
+  it("I2. the page's read succeeds and the layout's fails: \"Unknown\" and the verified email above, the real account view in the page", async () => {
+    const { html, main, badges } = await renderShell(ACTIVE, { [LAYOUT_COLUMNS]: "throw" });
+    expect(badges.map((b) => b.label)).toEqual(["Unknown", "Unknown"]);
+    expect(html).not.toContain("Avery Fairway");
+    expect(html).toContain(EMAIL);
+    const t = texts(main);
+    const at = t.indexOf("Plan & Billing");
+    expect(t.slice(at, at + 4)).toEqual(["Plan & Billing", "Birdie", "Active", "Manage billing"]);
+    expect([...state.reads].sort()).toEqual(bothReads);
+  });
+
+  it("I3. both reads fail: \"Unknown\" above and the failure view in the page", async () => {
+    const { html, main, badges } = await renderShell(ACTIVE, { "*": "no-row" });
+    expect(badges.map((b) => b.label)).toEqual(["Unknown", "Unknown"]);
+    expect(html).toContain(EMAIL);
+    expectPlanUnavailable(main);
+  });
+
+  it("I4. both succeed for a verified free golfer: \"Free\" above and the free plan view in the page", async () => {
+    const { main, badges } = await renderShell({}, {});
+    expect(badges.map((b) => b.label)).toEqual(["Free", "Free"]);
+    expect(main.match(/>Temporarily unavailable</g)).toHaveLength(3);
+    expect(main).toContain(PAUSED_MESSAGE);
+  });
+
+  it("I5. the neutral badge reaches 4.5:1 on its composited background (its faint fill over the header and sidebar colour); the parent's grey did not", async () => {
+    const { badges } = await renderShell({}, {});
+    for (const b of badges) expect(b.classes).toEqual(expect.arrayContaining(["bg-white/5", "border-white/10", READABLE]));
+    const bar = theme("golf-header");
+    expect(bar).toMatch(/^#[0-9A-Fa-f]{6}$/);
+    const under = over([255, 255, 255], 0.05, rgb(bar));
+    expect(contrast(rgb(colors.gray[400]), under)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(rgb(colors.gray[500]), under)).toBeLessThan(4.5);
+    // the badge sits on the phone/tablet header bar and on the desktop sidebar, both that colour
+    expect(read("components/navigation/MobileDashboardNavigation.tsx")).toMatch(/<header className="[^"]*\bbg-golf-header\b/);
+    expect(read("app/(dashboard)/layout.tsx")).toMatch(/<aside className="[^"]*\bbg-golf-header\b/);
+  });
+
+  it("I6. with checkout available (test-only), a layout read that fails offers no upgrade (the plan may already be paid); a verified free golfer still sees the offer", async () => {
+    const UPGRADE = /href="\/upgrade"[^>]*>(?:(?!<\/a>)[\s\S])*Upgrade Plan/;
+    state.checkout = true;
+    for (const answer of ["error", "no-row", "throw", "row-and-error", "not-a-row"] as const) {
+      const { html, badges } = await renderShell({}, { [LAYOUT_COLUMNS]: answer });
+      expect(badges.map((b) => b.label), answer).toEqual(["Unknown", "Unknown"]);
+      expect(html, answer).not.toMatch(UPGRADE);
+      expect(html, answer).not.toContain("Upgrade Plan");
+    }
+    const free = await renderShell({}, {});
+    expect(free.badges.map((b) => b.label)).toEqual(["Free", "Free"]);
+    expect(free.html).toMatch(UPGRADE);
+    // and with checkout held (as shipped) there is no offer for anyone
+    state.checkout = null;
+    expect((await renderShell({}, {})).html).not.toContain("Upgrade Plan");
+  });
+});
+
+// ─── J. P23 — a returned row with empty optional values ───────────────────────
+
+describe("P23 — J. a returned row with empty optional values", () => {
+  it("J1. a row whose status, tier, role and customer are empty is the verified free golfer it is (as before)", async () => {
+    const empty = { subscription_status: null, subscription_tier: null, role: null, stripe_customer_id: null } as unknown as Partial<Profile>;
+    expect(await render(empty)).toBe(await render({}));
   });
 });

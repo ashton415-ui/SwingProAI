@@ -28,6 +28,23 @@ function accountLabelText(value: unknown): string {
   return typeof value !== "string" || NOTHING_SHOWN.test(value) ? "" : value.trim();
 }
 
+/**
+ * P23: one read of the account's own row. Only a row the read actually returned counts: no row, a query error (the client
+ * also reports a failed request this way) or a read that throws gives null, so the badge claims no plan. Next.js control
+ * flow that escapes the read (an error carrying a string digest, such as a redirect) is rethrown unchanged.
+ */
+async function readOwnRow<Response extends { data: unknown; error: unknown }>(
+  read: () => PromiseLike<Response>,
+): Promise<NonNullable<Response["data"]> | null> {
+  try {
+    const { data, error } = await read();
+    return !error && data !== null && typeof data === "object" ? data : null;
+  } catch (failure) {
+    if (typeof (failure as { digest?: unknown } | null)?.digest === "string") throw failure;
+    return null;
+  }
+}
+
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await getServerSession();
   if (!session) redirect("/login");
@@ -37,15 +54,20 @@ export default async function DashboardLayout({ children }: { children: React.Re
   const endSessionLineage = await sessionLineageId(session.access_token);
   const supabase = await createClient();
 
-  const { data: profile } = await supabase
-    .from("users")
-    .select("full_name, display_name, subscription_status, subscription_tier, role")
-    .eq("id", user.id)
-    .single();
+  const profile = await readOwnRow(() =>
+    supabase
+      .from("users")
+      .select("full_name, display_name, subscription_status, subscription_tier, role")
+      .eq("id", user.id)
+      .single(),
+  );
 
   const role = profile?.role ?? "golfer";
   const isActive = profile?.subscription_status === "active" || profile?.subscription_status === "trialing";
   const tier = profile?.subscription_tier ?? "none";
+  // P23: the badge claims a plan only from a returned row; a canceled golfer's stored paid tier has ended
+  const planKnown = profile !== null;
+  const planEnded = profile?.subscription_status === "canceled" && tier !== "none";
 
   const tierLabel: Record<string, string> = {
     par: "Par", birdie: "Birdie", eagle: "Eagle",
@@ -56,9 +78,14 @@ export default async function DashboardLayout({ children }: { children: React.Re
     role === "admin" ? "bg-red-500/10 border-red-500/30 text-red-400" :
     role === "coach" ? "bg-blue-500/10 border-blue-500/30 text-blue-400" :
     isActive ? "bg-golf-green/10 border-golf-green/30 text-golf-green" :
-    "bg-white/5 border-white/10 text-gray-500";
+    "bg-white/5 border-white/10 text-gray-400";
 
-  const roleBadgeLabel = role === "admin" ? "Admin" : role === "coach" ? tierLabel[tier] : tierLabel[tier];
+  const roleBadgeLabel =
+    !planKnown ? "Unknown" :
+    role === "admin" ? "Admin" :
+    role === "coach" ? tierLabel[tier] :
+    planEnded ? "Ended" :
+    tierLabel[tier];
   // P18: the account label is the first NONBLANK verified value — the profile's display name, then its full name, then
   // the verified session's email — so a blank display name never hides a valid full name or email (the phone header
   // drops a blank label, and the sidebar showed an empty line). Nothing at all: "" (the header then shows the badge only).
@@ -66,6 +93,8 @@ export default async function DashboardLayout({ children }: { children: React.Re
   // ENT-1D: no "Upgrade Plan" call to action while new memberships are paused;
   // Plan & Billing stays, and the plans page explains the pause.
   const showUpgradeCallout = CHECKOUT_AVAILABLE && shouldShowUpgradeCallout(role, isActive);
+  // P23: no upgrade offer when the account's own row could not be read (its plan may already be paid)
+  const offerUpgrade = planKnown && showUpgradeCallout;
   const sections = getSectionsForRole(role);
 
   return (
@@ -112,7 +141,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         ))}
 
         {/* Upgrade — golfer only, no active sub */}
-        {showUpgradeCallout && (
+        {offerUpgrade && (
           <div className="px-4 pt-3">
             <Link href={UPGRADE_CALLOUT.href}
               className="flex items-center gap-3 px-3 py-2.5 min-h-11 rounded-2xl text-golf-green font-black uppercase tracking-widest text-[10px] bg-golf-green/10 border border-golf-green/20 hover:bg-golf-green/15 transition-colors">
@@ -147,7 +176,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
         displayName={displayName}
         roleLabel={roleBadgeLabel}
         roleBadgeClassName={roleBadgeColor}
-        showUpgradeCallout={showUpgradeCallout}
+        showUpgradeCallout={offerUpgrade}
         userId={user.id}
         endSessionLineage={endSessionLineage}
       />

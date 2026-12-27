@@ -122,7 +122,7 @@ describe("[guard] 08-P1 static contract of the final source", () => {
   it("[guard] session, auth, Goals and layout bytes the order keeps unchanged are byte-identical to HEAD f9c03896", () => {
     const pinned: Record<string, string> = {
       "components/navigation/SessionKeeper.tsx": "e47b2f1d082c6943ddec7207caf9d562b6b7e84c12b78f72cb5a2d4910c8d42d", // AG-WEB-READY-10-P18 bytes (from 8316294d…): the keeper follows up a recoverable refresh failure instead of waiting out the spacing
-      "app/(dashboard)/layout.tsx": "10a147b04e3ad76b20f01a3e2bc48c8e857c8aef9c07b960b33ec08de3b4a6d5", // AG-WEB-READY-10-P20 bytes (from 44ab5fb5…, owner-approved re-pin): only <main>'s spacing changed, its offsets set from the bars' sizes plus the safe-area insets; account label, role, session boundary and desktop sidebar unchanged
+      "app/(dashboard)/layout.tsx": "d4fa4118c09e3ab210c8deb2c2bc46d5d4d35807aead1397ec0743cc2431c97c", // AG-WEB-READY-10-P23 bytes (from 10a147b0…, order-authorized re-pin): only the plan badge and the upgrade offer changed — "Unknown" (and no upgrade offer) when the account's own profile read fails, "Ended" for a canceled golfer's stored paid tier, the neutral badge in the readable grey; account label, role, session boundary and desktop sidebar unchanged
       "app/(dashboard)/goals/GoalsForm.tsx": "62e86409eacb8e3307062bf53d2e6f71350bbc804fc8a12a511ceff851c9e35c",
       "app/(dashboard)/goals/actions.ts": "ee8df27856a4a06717bde7dfc4204155f19a9409c90620fca94915ddb0af1349",
       "app/(dashboard)/goals/plan/page.tsx": "42d707ee0dbbefe27da81699f6851b38b093a015c874feae466aa604705a6680",

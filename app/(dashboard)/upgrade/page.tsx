@@ -62,6 +62,50 @@ const CHECKOUT_NOTICES: Record<string, string> = {
   paused: "Checkout did not start: new memberships are paused. You have not been charged.",
 };
 
+/**
+ * P23: one read of the account's own row. Only a row the read actually returned counts: no row, a query error (the client
+ * also reports a failed request this way) or a read that throws gives null, so nothing about the plan is inferred from it.
+ * Next.js control flow that escapes the read (an error carrying a string digest, such as a redirect) is rethrown unchanged.
+ */
+async function readOwnRow<Response extends { data: unknown; error: unknown }>(
+  read: () => PromiseLike<Response>,
+): Promise<NonNullable<Response["data"]> | null> {
+  try {
+    const { data, error } = await read();
+    return !error && data !== null && typeof data === "object" ? data : null;
+  } catch (failure) {
+    if (typeof (failure as { digest?: unknown } | null)?.digest === "string") throw failure;
+    return null;
+  }
+}
+
+/**
+ * P23: the page when its own read failed — fixed wording and one retry, a full page load of this route made only when
+ * pressed. No plan, price, notice or billing control: none of them can be known without the row. On short screens (the
+ * shell's own 459 px height step) the spacing tightens so the message starts on the first screen; the transparent border
+ * is what forced colours paint as the retry's outline.
+ */
+function PlanUnavailable() {
+  return (
+    <div className="px-3 min-[256px]:px-6 py-10 [@media(max-height:459px)]:py-4">
+      <div className="max-w-xl mx-auto text-center">
+        <h1 className="text-2xl min-[200px]:text-4xl md:text-6xl font-black italic tracking-tighter uppercase text-white pr-[0.12em]">
+          Plan &amp; Billing
+        </h1>
+        <p role="alert" className="mt-8 [@media(max-height:459px)]:mt-4 px-5 py-4 rounded-2xl border border-amber-400/20 bg-amber-400/10 text-amber-300 text-sm font-medium">
+          We couldn&apos;t load your plan.
+        </p>
+        {/* A plain link: the retry is a full page load, so the browser's router cache can never answer it */}
+        <a href="/upgrade"
+          className="mt-6 [@media(max-height:459px)]:mt-4 inline-flex min-h-[44px] items-center justify-center px-6 py-3.5 border border-transparent bg-golf-green text-golf-dark font-black uppercase tracking-widest rounded-2xl text-[10px] hover:bg-[#22C55E] transition-all"
+        >
+          Try again
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export default async function UpgradePage({
   searchParams,
 }: {
@@ -71,11 +115,14 @@ export default async function UpgradePage({
   if (!session) redirect("/login");
 
   const supabase = await createClient();
-  const { data: profile } = await supabase
-    .from("users")
-    .select("subscription_status, subscription_tier, role, stripe_customer_id")
-    .eq("id", session.user.id)
-    .single();
+  const profile = await readOwnRow(() =>
+    supabase
+      .from("users")
+      .select("subscription_status, subscription_tier, role, stripe_customer_id")
+      .eq("id", session.user.id)
+      .single(),
+  );
+  if (profile === null) return <PlanUnavailable />;
 
   const currentTier = profile?.subscription_tier ?? "none";
   const isAdmin = profile?.role === "admin";
@@ -85,6 +132,8 @@ export default async function UpgradePage({
   const canManage = canManageBilling(profile?.stripe_customer_id, status);
   const hasLiveSubscription = canManage && LIVE_SUBSCRIPTION_STATUSES.includes(status);
   const currentPlanName = hasLiveSubscription ? PLANS.find((p) => p.id === currentTier)?.name ?? null : null;
+  // P23: a canceled plan has ended, whatever tier is still stored with it
+  const planEnded = status === "canceled";
 
   const billing = searchParams?.billing;
   const checkout = searchParams?.checkout;
@@ -161,7 +210,8 @@ export default async function UpgradePage({
         {!hasLiveSubscription && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {PLANS.map((plan) => {
-            const isCurrent = currentTier === plan.id;
+            // the stored tier's card keeps its inert slot; for a canceled plan it reads "Plan ended", never "Current Plan"
+            const isStoredTier = currentTier === plan.id;
 
             return (
               <div
@@ -191,9 +241,9 @@ export default async function UpgradePage({
                   <li className="text-xs text-gray-400">Plan details are being updated.</li>
                 </ul>
 
-                {isCurrent ? (
+                {isStoredTier ? (
                   <div className="w-full px-3 py-3.5 text-center bg-white/5 border border-white/10 text-gray-400 font-black uppercase tracking-widest rounded-2xl text-[10px]">
-                    Current Plan
+                    {planEnded ? "Plan ended" : "Current Plan"}
                   </div>
                 ) : CHECKOUT_AVAILABLE ? (
                   <CheckoutButton
