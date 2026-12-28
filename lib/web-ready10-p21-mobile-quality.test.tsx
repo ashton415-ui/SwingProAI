@@ -424,6 +424,46 @@ describe("AG-WEB-READY-10-P21 — the role home headings, cards and the coach ca
   });
 });
 
+describe("AG-WEB-READY-10-P24 — the Connect row on tablets and desktops", () => {
+  // P24: from sm the code field and the Connect button share a row; the field took the button's width away and "CONNECT"
+  // broke inside the button ("CONNE" / "CT", iPad Safari, S19). The field now takes the remaining width (it may shrink) and
+  // the button keeps its label's width; below sm they stay stacked. Layout tokens only: type, targets and states unchanged.
+  const row = COACH_CONNECT.match(/<div className="flex flex-col sm:flex-row gap-3">\s*<input([\s\S]*?)\/>\s*<button type="submit"([^>]*)>([\s\S]*?)<\/button>\s*<\/div>/);
+
+  it("stacked below sm, a row from sm", () => {
+    expect(row).not.toBeNull();
+    expect(COACH_CONNECT.match(/<div className="flex flex-col sm:flex-row gap-3">/g)).toHaveLength(1);
+  });
+
+  it("the code field takes the remaining width from sm and may shrink there; only layout tokens are added to FIELD", () => {
+    expect(row![1]).toContain('id="coach-invite-code"');
+    expect(row![1]).toContain("className={`${FIELD} sm:min-w-0 sm:flex-1`}");
+    expect(COACH_CONNECT.match(/className=\{`\$\{FIELD\}/g)).toHaveLength(1);
+    // FIELD itself is unchanged: its 16px type, 44px height and narrow-screen tokens (asserted above), no width cap
+    const field = split(COACH_CONNECT.match(/const FIELD =\s*"([^"]*)"/)?.[1]);
+    expect(field.filter((k) => /^(sm:|max-w-|basis-|flex-|shrink|grow)/.test(k))).toEqual([]);
+    // the field's guards are unchanged
+    expect(row![1]).toContain("disabled={!hydrated}");
+    expect(row![1]).toContain("readOnly={isPending}");
+    expect(row![1]).toContain('aria-describedby="coach-invite-code-hint coach-connect-status"');
+  });
+
+  it("the Connect button keeps its label's width from sm; the shared button style itself is not changed", () => {
+    expect(row![2]).toBe(" disabled={!hydrated} aria-disabled={blocked || !hydrated} className={`${PRIMARY} sm:shrink-0 disabled:opacity-50`}");
+    // PRIMARY is also the reopen link's style: unchanged (no shrink, nowrap or size token was added to it)
+    const primary = split(COACH_CONNECT.match(/const PRIMARY =\s*"([^"]*)"/)?.[1]);
+    expect(primary.filter((k) => /^(sm:|shrink|whitespace-|truncate|text-ellipsis|overflow-)/.test(k))).toEqual([]);
+    expect(COACH_CONNECT).toContain('<a ref={reopenRef} href="/lessons" aria-describedby="coach-connect-status" className={PRIMARY}>{STATUS_COPY.reopen}</a>');
+    // both labels and the spinner are unchanged
+    expect(row![3]).toContain('{isPending && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}');
+    expect(row![3]).toContain('{isPending ? "Connecting" : "Connect"}');
+  });
+
+  it("no label in the card is cut short, kept on one line by force or hidden to make it fit", () => {
+    for (const k of ["whitespace-nowrap", "truncate", "text-ellipsis", "line-clamp-", "overflow-hidden"]) expect(COACH_CONNECT).not.toContain(k);
+  });
+});
+
 describe("AG-WEB-READY-10-P21 — My Lessons' list and Coach Portal's tiles on the narrowest screens", () => {
   const LESSONS = read("app/(dashboard)/lessons/page.tsx");
   const COACH = read("app/(dashboard)/coach/page.tsx");

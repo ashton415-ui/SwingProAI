@@ -402,10 +402,14 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
     expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "flex-col"`).toContain("flex-col");
   });
 
-  it("root uses the desktop row split only at lg", () => {
+  // AG-WEB-READY-10-P24: the two-column Analyze layout (row split, full-height clip, 600px workspace) starts at xl (1280px),
+  // not at the shell's lg sidebar breakpoint: between 1024 and 1279px the deck beside a 600px workspace was too narrow for the
+  // club selector and the launch monitor panel. An earlier (lg or md) activation is rejected.
+  it("root uses the desktop row split only at xl", () => {
     const { root } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     const tokens = root.split(/\s+/).filter(Boolean);
-    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "lg:flex-row"`).toContain("lg:flex-row");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:flex-row"`).toContain("xl:flex-row");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:flex-row" (two columns before xl)`).not.toContain("lg:flex-row");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "md:flex-row"`).not.toContain("md:flex-row");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "flex-row"`).not.toContain("flex-row");
   });
@@ -414,24 +418,27 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
     const source = readSource(ANALYZE_PAGE_FILE);
     const { root } = getAnalyzePageLayoutClasses(source);
     const tokens = root.split(/\s+/).filter(Boolean);
-    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "lg:h-screen"`).toContain("lg:h-screen");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:h-screen"`).toContain("xl:h-screen");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:h-screen" (full height before xl)`).not.toContain("lg:h-screen");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "h-screen"`).not.toContain("h-screen");
     expect(root, `${ANALYZE_PAGE_FILE}: root unexpectedly still contains "h-[calc(100vh-0px)]"`).not.toContain("h-[calc(100vh-0px)]");
     expect(source, `${ANALYZE_PAGE_FILE}: source unexpectedly still contains "h-[calc(100vh-0px)]" anywhere`).not.toContain("h-[calc(100vh-0px)]");
   });
 
-  it("root clips overflow only at desktop, without rejecting legitimate nested overflow-hidden usages", () => {
+  it("root clips overflow only at desktop (xl), without rejecting legitimate nested overflow-hidden usages", () => {
     const { root } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     const tokens = root.split(/\s+/).filter(Boolean);
-    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "lg:overflow-hidden"`).toContain("lg:overflow-hidden");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:overflow-hidden"`).toContain("xl:overflow-hidden");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:overflow-hidden" (clipping before xl)`).not.toContain("lg:overflow-hidden");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "overflow-hidden"`).not.toContain("overflow-hidden");
   });
 
-  it("left video workspace follows the shell's lg breakpoint for its fixed width", () => {
+  it("left video workspace takes its fixed width only at the xl two-column breakpoint", () => {
     const { left } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     const tokens = left.split(/\s+/).filter(Boolean);
     expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace missing "w-full"`).toContain("w-full");
-    expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace missing exact "lg:w-[600px]"`).toContain("lg:w-[600px]");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace missing exact "xl:w-[600px]"`).toContain("xl:w-[600px]");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace unexpectedly contains "lg:w-[600px]" (fixed width before xl)`).not.toContain("lg:w-[600px]");
     expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace unexpectedly contains "md:w-[600px]"`).not.toContain("md:w-[600px]");
   });
 
@@ -446,6 +453,143 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
   it("right results deck remains unchanged", () => {
     const { right } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     expect(right, `${ANALYZE_PAGE_FILE}: right results-deck class changed unexpectedly`).toBe("flex-1 bg-[#12140F] overflow-y-auto");
+  });
+});
+
+// AG-WEB-READY-10-P24: the launch data controls on the eligible launch monitor panel (layout only). The remove control is a named
+// 44px target with a visible focus outline; keyboard focus brings either control clear of the fixed top bar and the phone tabs; the
+// hidden file input keeps sr-only and its label places it across the label's full height; the attach label's icon keeps its size and
+// its text wraps (below the icon on the narrowest screens) instead of running past the label's border; the attached file's full name
+// wraps instead of being cut off; both panel headings wrap so the remove control and the Birdie+ badge stay inside the card. The
+// panel's gating, file types and handlers are unchanged.
+function isolateLaunchMonitorPanelSource(source: string): { eligible: string; locked: string } {
+  const start = source.indexOf("── Launch Monitor Panel ──");
+  expect(start, `${ANALYZE_PAGE_FILE}: could not locate the launch monitor panel marker`).toBeGreaterThanOrEqual(0);
+  const lockedIdx = source.indexOf("/* Par locked preview */", start);
+  expect(lockedIdx, `${ANALYZE_PAGE_FILE}: could not locate the locked preview after the launch monitor panel marker`).toBeGreaterThan(start);
+  const end = source.indexOf("</Link>", lockedIdx);
+  expect(end, `${ANALYZE_PAGE_FILE}: could not locate the locked preview's upgrade link`).toBeGreaterThan(lockedIdx);
+  return { eligible: source.slice(start, lockedIdx), locked: source.slice(lockedIdx, end) };
+}
+
+/** the class tokens of the first element whose opening tag starts with `tag` after `from` in the panel (`from` must be unique) */
+function launchPanelClassTokens(panel: string, from: string, tag: string, what: string): string[] {
+  const at = panel.indexOf(from);
+  expect(at, `${ANALYZE_PAGE_FILE}: could not locate ${what} ("${from}") in the launch monitor panel`).toBeGreaterThanOrEqual(0);
+  expect(panel.indexOf(from, at + from.length), `${ANALYZE_PAGE_FILE}: "${from}" is not unique in the launch monitor panel`).toBe(-1);
+  const open = panel.indexOf(tag, at);
+  expect(open, `${ANALYZE_PAGE_FILE}: could not locate ${what}'s ${tag} after "${from}"`).toBeGreaterThanOrEqual(at);
+  const cls = panel.indexOf('className="', open);
+  expect(cls, `${ANALYZE_PAGE_FILE}: ${what} has no className`).toBeGreaterThan(open);
+  expect(panel.slice(open + 1, cls).includes("<"), `${ANALYZE_PAGE_FILE}: ${what}'s className is not on its own element`).toBe(false);
+  const value = panel.slice(cls + 'className="'.length, panel.indexOf('"', cls + 'className="'.length));
+  return value.split(/\s+/).filter(Boolean);
+}
+
+describe("AnalyzePage — AG-WEB-READY-10-P24 launch data controls (layout only)", () => {
+  const REMOVE = "<button onClick={() => setLmFile(null)}";
+
+  it("the remove control is a named 44px target with a visible focus outline", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the remove control lost its accessible name`).toContain(`${REMOVE} aria-label="Remove launch data file"`);
+    const tokens = launchPanelClassTokens(eligible, REMOVE, "<button", "the remove control");
+    for (const required of ["min-w-11", "min-h-11", "shrink-0", "focus-visible:outline", "focus-visible:outline-2", "focus-visible:-outline-offset-2", "focus-visible:outline-golf-green"]) {
+      expect(tokens, `${ANALYZE_PAGE_FILE}: the remove control is missing "${required}"`).toContain(required);
+    }
+  });
+
+  it("keyboard focus brings either launch data control clear of the fixed top bar and the phone tabs", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    // each margin is the shell's bar height plus the safe-area inset plus a quarter rem of room (the short-phone, md and lg
+    // variants follow the shell's own), so pixel rounding never leaves the control's edge or its focus outline under a bar
+    const remove = launchPanelClassTokens(eligible, REMOVE, "<button", "the remove control");
+    for (const required of [
+      "scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top)+0.25rem)]",
+      "max-md:[@media(max-height:459px)]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "lg:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom)+0.25rem)]",
+      "md:scroll-mb-[calc(env(safe-area-inset-bottom)+0.25rem)]",
+    ]) {
+      expect(remove, `${ANALYZE_PAGE_FILE}: the remove control's scroll margin "${required}" is missing`).toContain(required);
+    }
+    for (const forbidden of ["scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top))]", "scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom))]"]) {
+      expect(remove, `${ANALYZE_PAGE_FILE}: the remove control's scroll margin "${forbidden}" has no room`).not.toContain(forbidden);
+    }
+    const attach = launchPanelClassTokens(eligible, "<label", "<label", "the attach label");
+    for (const required of [
+      "[&>input]:scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top)+0.25rem)]",
+      "max-md:[@media(max-height:459px)]:[&>input]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "lg:[&>input]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "[&>input]:scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom)+0.25rem)]",
+      "md:[&>input]:scroll-mb-[calc(env(safe-area-inset-bottom)+0.25rem)]",
+    ]) {
+      expect(attach, `${ANALYZE_PAGE_FILE}: the hidden input's scroll margin "${required}" is missing`).toContain(required);
+    }
+  });
+
+  it("the attach label is a 44px target and its hidden input keeps sr-only across the label's full height", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    const attach = launchPanelClassTokens(eligible, "<label", "<label", "the attach label");
+    for (const required of ["relative", "min-h-11", "focus-within:ring-2", "[&>input]:top-0", "[&>input]:h-full"]) {
+      expect(attach, `${ANALYZE_PAGE_FILE}: the attach label is missing "${required}"`).toContain(required);
+    }
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the launch data input changed (type, accepted files, sr-only class or Enter handling)`)
+      .toContain('<input type="file" accept=".csv,.json" className="sr-only" onKeyDown={openFileChooserOnEnter}');
+  });
+
+  it("the attach label's icon keeps its size and its text wraps instead of running past the label's border", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(launchPanelClassTokens(eligible, "<label", "<label", "the attach label"), `${ANALYZE_PAGE_FILE}: the attach label no longer wraps`).toContain("flex-wrap");
+    expect(launchPanelClassTokens(eligible, "<Upload size={14}", "<Upload", "the attach icon"), `${ANALYZE_PAGE_FILE}: the attach icon may shrink again`).toContain("shrink-0");
+    const text = launchPanelClassTokens(eligible, "<Upload size={14}", "<span", "the attach text");
+    for (const required of ["min-w-0", "flex-1", "basis-[4.5rem]", "[overflow-wrap:anywhere]"]) {
+      expect(text, `${ANALYZE_PAGE_FILE}: the attach text is missing "${required}"`).toContain(required);
+    }
+    for (const forbidden of ["truncate", "whitespace-nowrap"]) {
+      expect(text, `${ANALYZE_PAGE_FILE}: the attach text unexpectedly contains "${forbidden}"`).not.toContain(forbidden);
+    }
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the attach text's wording changed`).toMatch(/<span className="[^"]*">\s*Attach launch data \(optional\)\s*<\/span>/);
+  });
+
+  it("the attached file's full name wraps instead of being cut off", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(launchPanelClassTokens(eligible, "{lmFile ? (", "<div", "the attached file row"), `${ANALYZE_PAGE_FILE}: the attached file row no longer wraps`).toContain("flex-wrap");
+    const name = launchPanelClassTokens(eligible, "<FileUp size={14}", "<p", "the attached file name");
+    for (const required of ["min-w-0", "flex-1", "basis-24", "[overflow-wrap:anywhere]"]) {
+      expect(name, `${ANALYZE_PAGE_FILE}: the attached file name is missing "${required}"`).toContain(required);
+    }
+    expect(name, `${ANALYZE_PAGE_FILE}: the attached file name is cut off again`).not.toContain("truncate");
+    expect(launchPanelClassTokens(eligible, "{lmFile.name}</p>", "<span", "the attached file size"), `${ANALYZE_PAGE_FILE}: the attached file size may shrink`).toContain("shrink-0");
+  });
+
+  it("the panel headings wrap so the remove control and the Birdie+ badge stay inside the card", () => {
+    const { eligible, locked } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the eligible heading row no longer wraps`).toContain('<div className="flex flex-wrap items-center gap-3 mb-3">');
+    const heading = launchPanelClassTokens(eligible, "<BarChart2 size={16}", "<div", "the eligible heading");
+    for (const required of ["min-w-0", "flex-1", "basis-24"]) {
+      expect(heading, `${ANALYZE_PAGE_FILE}: the eligible heading is missing "${required}"`).toContain(required);
+    }
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked heading row no longer wraps`).toContain('<div className="flex flex-wrap items-center gap-2 mb-3">');
+    const lockedHeading = launchPanelClassTokens(locked, "<Lock size={14}", "<p", "the locked heading");
+    for (const required of ["min-w-0", "flex-1", "basis-24"]) {
+      expect(lockedHeading, `${ANALYZE_PAGE_FILE}: the locked heading is missing "${required}"`).toContain(required);
+    }
+    const badge = launchPanelClassTokens(locked, "Launch Monitor Upload — Locked", "<span", "the Birdie+ badge");
+    for (const forbidden of ["hidden", "truncate", "whitespace-nowrap", "overflow-hidden"]) {
+      expect(badge, `${ANALYZE_PAGE_FILE}: the Birdie+ badge unexpectedly contains "${forbidden}"`).not.toContain(forbidden);
+    }
+  });
+
+  it("the panel's gating, file types and handlers are unchanged", () => {
+    const source = readSource(ANALYZE_PAGE_FILE);
+    const { eligible, locked } = isolateLaunchMonitorPanelSource(source);
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the panel is no longer hidden while capturing a putt`).toContain("{!isPuttingCapture && (");
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the launch monitor entitlement check changed`).toContain("{canUseLaunchMonitor(userTier) ? (");
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the attach handler changed`).toContain("onChange={(e) => { const f = e.target.files?.[0]; if (f) setLmFile(f); }}");
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the remove handler changed`).toContain("onClick={() => setLmFile(null)}");
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked heading changed`).toContain("Launch Monitor Upload — Locked");
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked Birdie+ badge is missing`).toMatch(/<span className="[^"]*">\s*Birdie\+\s*<\/span>/);
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked panel's upgrade link changed`).toContain('<Link href="/upgrade"');
   });
 });
 
@@ -1467,5 +1611,57 @@ describe("Telemetry swing estimates — narrow-screen containment", () => {
     for (const removed of ["function EquipmentOptimizer(", "Equipment Optimizer Insight", "hipSpeedIndex", "HSI", "Shaft Flex", "Driver Config", "Ball Spec"]) {
       expect(source, `${TELEMETRY_PAGE_FILE}: removed optimizer element returned: ${removed}`).not.toContain(removed);
     }
+  });
+});
+
+// AG-WEB-READY-10-P24-A1: with a clip open between lg and xl, the club row, preview, action and timeline fit one screen. The drawn
+// geometry is measured in a real browser by the work order's evidence run; these checks pin the classes it depends on.
+describe("Analyze Swing — tablet preview fits one screen between lg and xl", () => {
+  const RANGE = "lg:max-xl:";
+  const classesAt = (source: string, anchor: string): string[] => {
+    const at = source.indexOf(anchor);
+    expect(at, `${ANALYZE_PAGE_FILE}: could not locate ${anchor}`).toBeGreaterThanOrEqual(0);
+    expect(source.indexOf(anchor, at + 1), `${ANALYZE_PAGE_FILE}: ${anchor} is not unique`).toBe(-1);
+    const quoted = source.slice(at + anchor.length).match(/className=(?:\{previewUrl \? )?"([^"]*)"/);
+    expect(quoted, `${ANALYZE_PAGE_FILE}: no class list after ${anchor}`).not.toBeNull();
+    return quoted![1].split(/\s+/).filter(Boolean);
+  };
+  const ranged = (tokens: string[]) => tokens.filter((x) => x.startsWith(RANGE)).map((x) => x.slice(RANGE.length)).sort();
+  const WRAPPER = "wrapper adds no box. */}";
+  const PREVIEW = "        ) : (\n          <div className=\"flex-1 relative";
+  const source = readSource(ANALYZE_PAGE_FILE).replace(/\r\n/g, "\n");
+
+  it("one wrapper gives the workspace a minimum of the small viewport's height, and no box anywhere else", () => {
+    const tokens = classesAt(source, WRAPPER);
+    expect(tokens.filter((x) => !x.startsWith(RANGE))).toEqual(["contents"]);
+    expect(ranged(tokens)).toEqual(["flex", "flex-col", "min-h-screen", "min-h-svh", "pb-[env(safe-area-inset-bottom)]"]);
+    expect(source.slice(source.indexOf(WRAPPER), source.indexOf("EQ4-S1 Mobile Club Context Panel"))).toContain('" : "contents"}>');
+  });
+
+  it("the preview takes the space that is left, and may grow past the screen instead of clipping", () => {
+    expect(source.split(PREVIEW)).toHaveLength(2);
+    expect(ranged(source.split(PREVIEW)[1].split('"')[0].split(/\s+/))).toEqual(["basis-0", "overflow-visible"]);
+  });
+
+  it("the whole frame is drawn inside that space without cropping", () => {
+    const at = source.indexOf(PREVIEW);
+    const frame = source.slice(at + PREVIEW.length).match(/<div className="([^"]*)"\n\s*style=\{\{ aspectRatio: videoAspect \?\? "auto" \}\}>/);
+    expect(frame).not.toBeNull();
+    expect(ranged(frame![1].split(/\s+/))).toEqual(["basis-0", "grow", "max-h-none", "min-h-56", "w-full"]);
+    const video = classesAt(source, "<video ref={videoRef}");
+    expect(video).toContain("object-contain");
+    expect(ranged(video)).toEqual(["absolute", "h-full", "inset-0", "w-full"]);
+  });
+
+  it("the action follows the frame in the flow, and stays an overlay in every other layout", () => {
+    const tokens = classesAt(source, "never covers the golfer) */}");
+    expect(tokens.filter((x) => !x.startsWith(RANGE))).toEqual(["absolute", "bottom-4", "left-4", "right-4", "z-40"]);
+    expect(ranged(tokens)).toEqual(["p-4", "shrink-0", "static", "w-full"]);
+  });
+
+  it("the order stays club, preview, action, message, timeline, results", () => {
+    const order = [WRAPPER, "EQ4-S1 Mobile Club Context Panel", "<video ref={videoRef}", "{/* Action bar", "<div ref={previewErrorRef}", "Timeline Scrubber ──", "RIGHT: Results deck"].map((x) => source.indexOf(x));
+    expect(order.every((x) => x >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 });

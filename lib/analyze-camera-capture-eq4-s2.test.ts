@@ -591,9 +591,11 @@ describe("EQ4-S2 Analyze — Putter and equipment boundaries hold", () => {
     expect(cameraLifecycleSource()).not.toContain("querySavedClubs");
   });
 
+  // AG-WEB-READY-10-P24: the two presentations switch at xl (1280px), the Analyze two-column breakpoint; the camera surface
+  // above stays keyed to the pointer, never to width.
   it("preserves EQ4-S1 mobile and desktop selector placement", () => {
     const leftClass =
-      "w-full lg:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative";
+      "w-full xl:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative";
     const leftIdx = analyzeSource.indexOf(leftClass);
     const mobilePanelIdx = analyzeSource.indexOf("EQ4-S1 Mobile Club Context Panel", leftIdx);
     const cameraIdx = analyzeSource.indexOf("EQ4-S2 Mobile camera capture", leftIdx);
@@ -602,8 +604,10 @@ describe("EQ4-S2 Analyze — Putter and equipment boundaries hold", () => {
     // Club selection still comes before capture, camera included.
     expect(cameraIdx).toBeGreaterThan(mobilePanelIdx);
 
-    expect(analyzeSource).toContain('<div className="lg:hidden border-b border-white/5 p-4">');
-    expect(analyzeSource).toContain('<div className="hidden lg:block border-b border-white/5 p-4">');
+    expect(analyzeSource).toContain('<div className="xl:hidden border-b border-white/5 p-4">');
+    expect(analyzeSource).toContain('<div className="hidden xl:block border-b border-white/5 p-4">');
+    expect(analyzeSource).not.toContain('<div className="lg:hidden border-b border-white/5 p-4">');
+    expect(analyzeSource).not.toContain('<div className="hidden lg:block border-b border-white/5 p-4">');
     expect(analyzeSource.match(/<ClubSelector\b/g) ?? []).toHaveLength(2);
   });
 });

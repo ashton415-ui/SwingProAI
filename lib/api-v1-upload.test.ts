@@ -651,7 +651,9 @@ describe("frozen read-only dependencies", () => {
     // duration is no evidence of how far the media went; the end is then the last source time sampled while the clip played.
     // AG-WEB-READY-10-P21-A1 (retargeted from 29c5ccbd…): presentation classes only in the preview error banner (wrapping at
     // narrow widths, arrival clear of the shell's bars and safe-area insets, visible focus); wording, handlers and timing unchanged.
-    ["app/(dashboard)/analyze/page.tsx", "2248d101ec8512948889e7a219dd048b663b1617eb15d50b8bb54134cf031740"],
+    // AG-WEB-READY-10-P24 (retargeted from 2248d101…): layout classes and one accessible name (two columns from xl; the launch data controls' 44px targets, the remove control named, keyboard focus clear of the bars, the attach text and the full file name wrap); logic unchanged.
+    // AG-WEB-READY-10-P24-A1 (retargeted from f4752695…): preview sizing and action placement between lg and xl, and keyboard focus kept on the club selector shown after a rotation; upload, trim and analysis logic unchanged.
+    ["app/(dashboard)/analyze/page.tsx", "d3e6276b1694f7dff80118a6f929ebf639b45db2c77757e0c00d8bc7bec3e621"],
     // AG-WEB-READY-10-P4 (QA): the four requests' definition left the page, so it is pinned here too — the sender, the
     // web endpoints' boundary, the four web endpoints and the build-time opt-in in next.config.mjs.
     ["lib/protected-web-requests.ts", "61a4cf5265eb017745584e404c875c0cbcdf96ee613faca4bf2740b93b1fbd01"],

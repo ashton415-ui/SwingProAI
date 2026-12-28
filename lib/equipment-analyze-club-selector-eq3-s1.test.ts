@@ -841,10 +841,12 @@ describe("EQ3-S1 — boundaries this slice must not cross", () => {
 
 // ─── Structural: EQ4-S1 mobile club selector placement ──────────────────────
 describe("EQ4-S1 Analyze — mobile club selector placement", () => {
+  // AG-WEB-READY-10-P24: the row-desktop shell and the panel switch start at xl (1280px); below it the stacked shell and the
+  // selector above capture are used (the sidebar's lg breakpoint no longer turns the Analyze layout into two columns).
   const rootClass =
-    'flex flex-col lg:h-screen lg:flex-row lg:overflow-hidden';
+    'flex flex-col xl:h-screen xl:flex-row xl:overflow-hidden';
   const leftClass =
-    'w-full lg:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative';
+    'w-full xl:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative';
   const rightClass =
     'flex-1 bg-[#12140F] overflow-y-auto';
   const mobileMarker = "EQ4-S1 Mobile Club Context Panel";
@@ -873,10 +875,13 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     return analyzeSource.slice(markerIdx, launchIdx);
   }
 
-  it("preserves the established stacked-mobile and row-desktop Analyze shell", () => {
+  it("preserves the stacked Analyze shell below xl and the row-desktop shell from xl", () => {
     expect(analyzeSource).toContain(`<div className="${rootClass}">`);
     expect(analyzeSource).toContain(`<div className="${leftClass}">`);
     expect(analyzeSource).toContain(`<div className="${rightClass}">`);
+    for (const early of ["lg:flex-row", "lg:h-screen", "lg:overflow-hidden", "lg:w-[600px]"]) {
+      expect(analyzeSource, `two-column token "${early}" activates before xl`).not.toContain(early);
+    }
   });
 
   it("places the mobile Club Context Panel inside the LEFT workspace before video import", () => {
@@ -887,10 +892,10 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     expect(leftIdx).toBeGreaterThanOrEqual(0);
     expect(mobileIdx).toBeGreaterThan(leftIdx);
     expect(importIdx).toBeGreaterThan(mobileIdx);
-    expect(mobileBlock()).toContain('className="lg:hidden border-b border-white/5 p-4"');
+    expect(mobileBlock()).toContain('className="xl:hidden border-b border-white/5 p-4"');
   });
 
-  it("keeps the desktop Club Context Panel in the RIGHT deck and hides it below lg", () => {
+  it("keeps the desktop Club Context Panel in the RIGHT deck and hides it below xl", () => {
     const rightIdx = analyzeSource.indexOf(rightClass);
     const desktopIdx = analyzeSource.indexOf(desktopMarker, rightIdx);
     const launchIdx = analyzeSource.indexOf(launchMonitorMarker, desktopIdx);
@@ -899,7 +904,7 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     expect(desktopIdx).toBeGreaterThan(rightIdx);
     expect(launchIdx).toBeGreaterThan(desktopIdx);
     expect(desktopBlock()).toContain(
-      'className="hidden lg:block border-b border-white/5 p-4"',
+      'className="hidden xl:block border-b border-white/5 p-4"',
     );
   });
 
@@ -907,8 +912,10 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     expect(analyzeSource.match(/<ClubSelector\b/g) ?? []).toHaveLength(2);
     expect(mobileBlock().match(/<ClubSelector\b/g) ?? []).toHaveLength(1);
     expect(desktopBlock().match(/<ClubSelector\b/g) ?? []).toHaveLength(1);
-    expect(mobileBlock()).toContain("lg:hidden");
-    expect(desktopBlock()).toContain("hidden lg:block");
+    expect(mobileBlock()).toContain("xl:hidden");
+    expect(desktopBlock()).toContain("hidden xl:block");
+    expect(mobileBlock(), "the stacked presentation hides at lg (before xl)").not.toContain("lg:hidden");
+    expect(desktopBlock(), "the deck presentation shows at lg (before xl)").not.toContain("lg:block");
     expect(analyzeSource).not.toContain("<select");
     expect(analyzeSource).not.toContain("<optgroup");
   });
@@ -997,5 +1004,116 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
       expect(source, `${label} must not carry analysis_family`).not.toContain("analysis_family");
     }
     expect(analyzeSource).not.toContain("equipment_snapshot");
+  });
+});
+
+// AG-WEB-READY-10-P24-A1: the page's own function runs here against small stand-ins for the two panels. Real rotation, event order
+// and the focus ring are measured in a browser by the work order's evidence run.
+describe("P24-A1 Analyze — keyboard focus follows the club selector across the two-column breakpoint", () => {
+  type FakeSelect = { disabled: boolean; shown: boolean; focused: number; getClientRects: () => unknown[]; focus: () => void };
+  const start = analyzeSource.indexOf("function keepClubSelectorFocus(");
+  const body = analyzeSource.slice(start, analyzeSource.indexOf("\n}\n", start) + 3);
+  const doc: { activeElement: unknown; body: object } = { activeElement: null, body: {} };
+  const select = (shown: boolean, disabled = false): FakeSelect => {
+    const s: FakeSelect = { disabled, shown, focused: 0, getClientRects: () => (s.shown ? [{}] : []), focus: () => { s.focused++; doc.activeElement = s; } };
+    return s;
+  };
+  const panel = (s: FakeSelect | null) => ({ querySelector: (q: string) => (q === "select" ? s : null) });
+  async function run(active: unknown, panels: unknown[], dropped: unknown = null): Promise<void> {
+    expect(start, "keepClubSelectorFocus is missing").toBeGreaterThanOrEqual(0);
+    const { default: ts } = await import("typescript");
+    doc.activeElement = active;
+    new Function("document", "panels", "dropped", `${ts.transpile(body)}; keepClubSelectorFocus(panels[0], panels[1], dropped);`)(doc, panels, dropped);
+  }
+
+  it("moves focus from the hidden selector to the shown one, in both directions", async () => {
+    for (const hiddenFirst of [true, false]) {
+      const from = select(false), to = select(true);
+      await run(from, (hiddenFirst ? [from, to] : [to, from]).map((s) => panel(s)));
+      expect([from.focused, to.focused, doc.activeElement === to]).toEqual([0, 1, true]);
+    }
+  });
+
+  it("moves focus when the browser dropped it first, but not over focus the golfer has since put elsewhere", async () => {
+    for (const active of [doc.body, null]) {
+      const from = select(false), to = select(true);
+      await run(active, [panel(from), panel(to)], from);
+      expect(to.focused).toBe(1);
+    }
+    const from = select(false), to = select(true);
+    await run({}, [panel(from), panel(to)], from);
+    await run(doc.body, [panel(from), panel(to)], {});
+    await run(doc.body, [panel(from), panel(to)], null);
+    expect(to.focused).toBe(0);
+  });
+
+  it("leaves a selector that is still shown, and any other focused element, alone", async () => {
+    const shown = select(true), hidden = select(false);
+    for (const active of [shown, null, {}]) {
+      await run(active, [panel(shown), panel(hidden)]);
+      expect([shown.focused, hidden.focused, doc.activeElement === active]).toEqual([0, 0, true]);
+    }
+  });
+
+  it("does nothing for a disabled selector, a missing one, or an unmounted panel", async () => {
+    const disabled = select(false, true), off = select(true, true), from = select(false), to = select(true);
+    await run(disabled, [panel(disabled), panel(to)]);
+    await run(from, [panel(from), panel(off)]);
+    await run(from, [panel(from), panel(null)]);
+    await run(from, [panel(from), null]);
+    await run(from, [null, null]);
+    expect([to.focused, off.focused, from.focused]).toEqual([0, 0, 0]);
+  });
+
+  it("the page's effect: a drop is used once by the next resize, never after the golfer's own blur, focus, press or key, and not after unmount", async () => {
+    const { default: ts } = await import("typescript");
+    const at = analyzeSource.indexOf("const stackedClubRef");
+    const effect = ts.transpile(body + analyzeSource.slice(at, analyzeSource.indexOf("const previewErrorRef", at)));
+    class FakeSelectElement { disabled = false; shown = true; focused = 0; getClientRects() { return this.shown ? [{}] : []; } focus() { this.focused++; doc.activeElement = this; } }
+    const mount = () => {
+      const stacked = new FakeSelectElement(), deck = new FakeSelectElement();
+      deck.shown = false;
+      const refs = [stacked, deck].map((s) => ({ current: { querySelector: () => s } }));
+      const listeners = new Map<string, Set<(e: unknown) => void>>();
+      const win = {
+        addEventListener: (type: string, fn: (e: unknown) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(fn)); },
+        removeEventListener: (type: string, fn: (e: unknown) => void) => { listeners.get(type)?.delete(fn); },
+      };
+      let unmount: () => void = () => undefined, next = 0;
+      new Function("window", "document", "HTMLSelectElement", "useRef", "useEffect", effect)(win, doc, FakeSelectElement, () => refs[next++], (run: () => () => void) => { unmount = run(); });
+      const fire = (type: string, e: unknown = {}) => listeners.get(type)?.forEach((fn) => fn(e));
+      const cross = () => { stacked.shown = !stacked.shown; deck.shown = !deck.shown; };
+      const blur = (relatedTarget: unknown = null) => { doc.activeElement = doc.body; fire("focusout", { target: stacked, relatedTarget }); };
+      doc.activeElement = stacked;
+      return { stacked, deck, fire, cross, blur, unmount: () => unmount(), left: () => [...Array.from(listeners.values())].reduce((n, s) => n + s.size, 0) };
+    };
+    // the browser drops focus before the resize, or after it
+    let p = mount(); p.cross(); p.blur(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    p = mount(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    // used once: a later resize restores nothing
+    p = mount(); p.cross(); p.blur(); p.fire("resize"); doc.activeElement = doc.body; p.fire("resize"); expect(p.deck.focused).toBe(1);
+    // the golfer's own blur of the shown selector, then a rotation
+    p = mount(); p.blur(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // focus went to another element, or the selector was disabled
+    p = mount(); p.cross(); p.blur({}); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    p = mount(); p.stacked.disabled = true; p.cross(); p.blur(); p.stacked.disabled = false; p.fire("resize"); expect(p.deck.focused).toBe(0);
+    for (const own of ["focusin", "pointerdown", "keydown"]) {
+      p = mount(); p.cross(); p.blur(); p.fire(own); p.fire("resize"); expect(p.deck.focused, own).toBe(0);
+    }
+    p = mount(); expect(p.left()).toBe(5); p.cross(); p.unmount(); expect(p.left()).toBe(0); p.fire("resize"); expect(p.deck.focused).toBe(0);
+  });
+
+  it("removes every listener on unmount, forgets a drop at the next focus, press or key, and uses no timer or picker", () => {
+    const at = analyzeSource.indexOf("const stackedClubRef");
+    const effect = analyzeSource.slice(at, analyzeSource.indexOf("const previewErrorRef", at));
+    const listeners = (verb: string) => Array.from(effect.matchAll(new RegExp(`window\\.${verb}EventListener\\(([^;]*)\\);`, "g"))).map((x) => x[1]);
+    expect(listeners("add")).toEqual(['"resize", onResize', '"focusout", onFocusOut', "type, forget, true"]);
+    expect(listeners("remove")).toEqual(listeners("add"));
+    expect(effect.match(/of \["focusin", "pointerdown", "keydown"\]/g)).toHaveLength(2);
+    expect(effect).toContain("dropped = null;\n      keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, last);");
+    expect(effect).toContain("}, []);");
+    expect(analyzeSource.match(/ref=\{stackedClubRef\}/g)).toHaveLength(1);
+    expect(analyzeSource.match(/ref=\{deckClubRef\}/g)).toHaveLength(1);
+    expect(body + effect).not.toMatch(/setTimeout|requestAnimationFrame|showPicker|\.click\(|setSelectedClubId|autoFocus/);
   });
 });

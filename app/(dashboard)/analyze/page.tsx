@@ -682,6 +682,22 @@ function formatYt(url: string) {
 }
 
 // ─── Component ─────────────────────────────────────────────────────────────────
+/** AG-WEB-READY-10-P24-A1: the page draws the club selector twice, one per layout, and a rotation across xl hides the one in use.
+ *  If the hidden selector still holds keyboard focus, or the browser has just dropped focus from it for being hidden (`dropped`),
+ *  focus moves to the one now shown. The select's value is shared state, so nothing is chosen and no picker opens. Any other
+ *  focused element, a disabled selector, or no focus at all is left alone. */
+function keepClubSelectorFocus(stackedPanel: HTMLElement | null, deckPanel: HTMLElement | null, dropped: EventTarget | null): void {
+  const stacked = stackedPanel?.querySelector("select");
+  const deck = deckPanel?.querySelector("select");
+  if (!stacked || !deck) return;
+  const focused = document.activeElement;
+  const active = !focused || focused === document.body ? dropped : focused;
+  const from = active === stacked ? stacked : active === deck ? deck : null;
+  if (!from || from.disabled || from.getClientRects().length > 0) return;
+  const to = from === stacked ? deck : stacked;
+  if (!to.disabled && to.getClientRects().length > 0) to.focus();
+}
+
 export default function AnalyzePage() {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -977,6 +993,32 @@ export default function AnalyzePage() {
 
   const videoRef = useRef<HTMLVideoElement>(null);
 
+  // P24-A1: a rotation reaches the page as `resize`, and the browser drops focus from the hidden selector just before or just after
+  // it. A drop seen first is kept only for that resize: any focus, press or key in between is the golfer's own move and clears it.
+  const stackedClubRef = useRef<HTMLDivElement>(null);
+  const deckClubRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let dropped: EventTarget | null = null;
+    const onFocusOut = (e: FocusEvent) => {
+      const el = e.target;
+      dropped = el instanceof HTMLSelectElement && !el.disabled && !e.relatedTarget && el.getClientRects().length === 0 ? el : null;
+    };
+    const forget = () => { dropped = null; };
+    const onResize = () => {
+      const last = dropped;
+      dropped = null;
+      keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, last);
+    };
+    window.addEventListener("resize", onResize);
+    window.addEventListener("focusout", onFocusOut);
+    for (const type of ["focusin", "pointerdown", "keydown"]) window.addEventListener(type, forget, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("focusout", onFocusOut);
+      for (const type of ["focusin", "pointerdown", "keydown"]) window.removeEventListener(type, forget, true);
+    };
+  }, []);
   // AG-WEB-READY-10-P3 (UX review): the preview's error message sits below the preview; when it appears it is brought
   // into view at once (nearest edge, no animation) clear of the fixed header and the phone's bottom tabs.
   const previewErrorRef = useRef<HTMLDivElement>(null);
@@ -2038,14 +2080,22 @@ export default function AnalyzePage() {
 
   // ─── Render ─────────────────────────────────────────────────────────────────
   return (
-    <div className="flex flex-col lg:h-screen lg:flex-row lg:overflow-hidden">
+    // AG-WEB-READY-10-P24: two columns (the 600px workspace beside the results deck) only from xl (1280px), where the deck
+    // keeps a usable width beside the sidebar; below xl the workspace is full width with the deck below it, and the club
+    // panel shown is the one above capture. The sidebar itself still appears at lg.
+    <div className="flex flex-col xl:h-screen xl:flex-row xl:overflow-hidden">
 
       {/* ── LEFT: Video workspace ── */}
-      <div className="w-full lg:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative">
+      <div className="w-full xl:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative">
 
+        {/* AG-WEB-READY-10-P24-A1: with a clip open between lg and xl, the club row, preview, action and timeline share one screen
+            (at least the small viewport's height, less the bottom safe area) and the preview takes what the others leave. It is a
+            minimum, so a short screen, larger type or a long message makes it taller and the page scrolls. Everywhere else the
+            wrapper adds no box. */}
+        <div className={previewUrl ? "contents lg:max-xl:flex lg:max-xl:flex-col lg:max-xl:min-h-screen lg:max-xl:min-h-svh lg:max-xl:pb-[env(safe-area-inset-bottom)]" : "contents"}>
         {/* ── EQ4-S1 Mobile Club Context Panel ── */}
-        <div className="lg:hidden border-b border-white/5 p-4">
-          <div className="bg-golf-surface border border-white/5 rounded-3xl p-5">
+        <div className="xl:hidden border-b border-white/5 p-4">
+          <div className="bg-golf-surface border border-white/5 rounded-3xl p-5" ref={stackedClubRef}>
             <div className="flex items-center gap-3 mb-3">
               <div className="w-8 h-8 bg-emerald-500/10 rounded-xl flex items-center justify-center shrink-0">
                 <Target size={16} className="text-emerald-400" />
@@ -2207,10 +2257,10 @@ export default function AnalyzePage() {
           )}
         </div>
         ) : (
-          <div className="flex-1 relative bg-[#050505] flex flex-col items-center justify-center overflow-hidden">
-            <div className="relative max-h-[75%] max-w-full flex items-center justify-center"
+          <div className="flex-1 relative bg-[#050505] flex flex-col items-center justify-center overflow-hidden lg:max-xl:basis-0 lg:max-xl:overflow-visible">
+            <div className="relative max-h-[75%] max-w-full flex items-center justify-center lg:max-xl:basis-0 lg:max-xl:grow lg:max-xl:w-full lg:max-xl:max-h-none lg:max-xl:min-h-56"
               style={{ aspectRatio: videoAspect ?? "auto" }}>
-              <video ref={videoRef} src={previewUrl} className="max-h-full max-w-full object-contain" playsInline />
+              <video ref={videoRef} src={previewUrl} className="max-h-full max-w-full object-contain lg:max-xl:absolute lg:max-xl:inset-0 lg:max-xl:w-full lg:max-xl:h-full" playsInline />
             </div>
 
             {/* HUD telemetry overlay */}
@@ -2250,9 +2300,9 @@ export default function AnalyzePage() {
               </div>
             )}
 
-            {/* Action bar */}
+            {/* Action bar (P24-A1: between lg and xl it follows the video in the flow, so it never covers the golfer) */}
             {!isAnalyzing && !isTrimming && (
-              <div className="absolute bottom-4 left-4 right-4 z-40">
+              <div className="absolute bottom-4 left-4 right-4 z-40 lg:max-xl:static lg:max-xl:shrink-0 lg:max-xl:w-full lg:max-xl:p-4">
                 {!result ? (
                   isPuttingCapture && !canUsePuttingAnalysis(userTier) ? (
                     /* Deliberately inert: no click handler, no alternative execution
@@ -2369,14 +2419,15 @@ export default function AnalyzePage() {
             <p className="text-center text-[10px] text-gray-700 font-black uppercase tracking-widest">Timeline Scrubber Idle</p>
           )}
         </div>
+        </div>
       </div>
 
       {/* ── RIGHT: Results deck ── */}
       <div className="flex-1 bg-[#12140F] overflow-y-auto">
 
         {/* ── Club Context Panel ── */}
-        <div className="hidden lg:block border-b border-white/5 p-4">
-          <div className="bg-golf-surface border border-white/5 rounded-3xl p-5">
+        <div className="hidden xl:block border-b border-white/5 p-4">
+          <div className="bg-golf-surface border border-white/5 rounded-3xl p-5" ref={deckClubRef}>
             <div className="flex items-center gap-3 mb-3">
               <div className="w-8 h-8 bg-emerald-500/10 rounded-xl flex items-center justify-center shrink-0">
                 <Target size={16} className="text-emerald-400" />
@@ -2423,32 +2474,41 @@ export default function AnalyzePage() {
         <div className="border-b border-white/5 p-4">
           {canUseLaunchMonitor(userTier) ? (
             <div className="bg-golf-surface border border-white/5 rounded-3xl p-5">
-              <div className="flex items-center gap-3 mb-3">
+              {/* P24 (layout only): the remove control is a named 44px target (its row height unchanged), and on the
+                  narrowest screens it moves below the heading instead of past the card's edge. When keyboard focus scrolls
+                  either launch data control into view it stops clear of the fixed top bar and the phone tabs (the layout's
+                  --shell-header and --shell-nav plus the safe-area insets, as the Progress Hub records and the error banner
+                  here do, with a quarter rem of room so pixel rounding never leaves its edge under a bar). The hidden file input keeps its own sr-only class; its label places it across the label's full
+                  height so the whole label and its ring come into view. The attached file's full name wraps instead of
+                  being cut off. The attach label's icon keeps its size and its text wraps (below the icon on the narrowest
+                  screens) instead of running past the label's border. */}
+              <div className="flex flex-wrap items-center gap-3 mb-3">
                 <div className="w-8 h-8 bg-blue-500/10 rounded-xl flex items-center justify-center shrink-0">
                   <BarChart2 size={16} className="text-blue-400" />
                 </div>
-                <div>
+                <div className="min-w-0 flex-1 basis-24">
                   <p className="text-[10px] font-black uppercase tracking-widest text-blue-400">Launch Monitor Data</p>
                   <p className="text-[10px] text-gray-600">CSV or JSON — TrackMan, Garmin, FlightScope, Rapsodo</p>
                 </div>
                 {lmFile && (
-                  <button onClick={() => setLmFile(null)} className="ml-auto text-gray-600 hover:text-white">
+                  <button onClick={() => setLmFile(null)} aria-label="Remove launch data file"
+                    className="ml-auto -my-1.5 shrink-0 flex items-center justify-center min-w-11 min-h-11 rounded-xl text-gray-600 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top)+0.25rem)] max-md:[@media(max-height:459px)]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)] lg:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)] scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom)+0.25rem)] md:scroll-mb-[calc(env(safe-area-inset-bottom)+0.25rem)]">
                     <X size={14} />
                   </button>
                 )}
               </div>
               {lmFile ? (
-                <div className="flex items-center gap-2 bg-blue-500/10 border border-blue-500/20 rounded-xl px-3 py-2">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 bg-blue-500/10 border border-blue-500/20 rounded-xl px-3 py-2">
                   <FileUp size={14} className="text-blue-400 shrink-0" />
-                  <p className="text-xs text-blue-300 truncate">{lmFile.name}</p>
-                  <span className="text-[9px] font-mono text-blue-500 ml-auto">
+                  <p className="min-w-0 flex-1 basis-24 text-xs text-blue-300 [overflow-wrap:anywhere]">{lmFile.name}</p>
+                  <span className="shrink-0 text-[9px] font-mono text-blue-500 ml-auto">
                     {(lmFile.size / 1024).toFixed(0)} KB
                   </span>
                 </div>
               ) : (
-                <label className="flex items-center gap-2 border border-dashed border-white/10 rounded-xl px-4 py-3 cursor-pointer hover:border-blue-500/30 transition-colors focus-within:ring-2 focus-within:ring-golf-green">
-                  <Upload size={14} className="text-gray-600" />
-                  <span className="text-[10px] text-gray-600 font-bold uppercase tracking-widest">
+                <label className="relative flex flex-wrap items-center gap-2 min-h-11 border border-dashed border-white/10 rounded-xl px-4 py-3 cursor-pointer hover:border-blue-500/30 transition-colors focus-within:ring-2 focus-within:ring-golf-green [&>input]:top-0 [&>input]:h-full [&>input]:scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top)+0.25rem)] max-md:[@media(max-height:459px)]:[&>input]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)] lg:[&>input]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)] [&>input]:scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom)+0.25rem)] md:[&>input]:scroll-mb-[calc(env(safe-area-inset-bottom)+0.25rem)]">
+                  <Upload size={14} className="shrink-0 text-gray-600" />
+                  <span className="min-w-0 flex-1 basis-[4.5rem] text-[10px] text-gray-600 font-bold uppercase tracking-widest [overflow-wrap:anywhere]">
                     Attach launch data (optional)
                   </span>
                   <input type="file" accept=".csv,.json" className="sr-only" onKeyDown={openFileChooserOnEnter}
@@ -2461,9 +2521,10 @@ export default function AnalyzePage() {
             <div className="bg-black/40 border border-white/5 rounded-3xl p-5 relative overflow-hidden">
               <div className="absolute inset-0 bg-gradient-to-br from-blue-500/5 to-transparent" />
               <div className="relative z-10">
-                <div className="flex items-center gap-2 mb-3">
+                {/* P24 (layout only): on the narrowest screens the Birdie+ badge moves below the heading instead of past the card's edge */}
+                <div className="flex flex-wrap items-center gap-2 mb-3">
                   <Lock size={14} className="text-gray-500" />
-                  <p className="text-[10px] font-black uppercase tracking-widest text-gray-500">
+                  <p className="min-w-0 flex-1 basis-24 text-[10px] font-black uppercase tracking-widest text-gray-500">
                     Launch Monitor Upload — Locked
                   </p>
                   <span className="ml-auto text-[9px] font-black uppercase tracking-widest text-blue-400 bg-blue-500/10 border border-blue-500/20 px-2 py-0.5 rounded-full">

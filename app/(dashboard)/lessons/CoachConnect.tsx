@@ -251,6 +251,8 @@ export default function CoachConnect({ connections }: { connections: CoachConnec
         <p id="coach-invite-code-hint" className="text-xs text-gray-400 mb-2">
           Enter the six-character code your coach gave you.
         </p>
+        {/* P24 (layout only): side by side from sm, the field takes the remaining width and the button keeps its label's
+            width, so "Connect" and "Connecting" stay on one line at every row width; stacked below sm, unchanged. */}
         <div className="flex flex-col sm:flex-row gap-3">
           <input
             id="coach-invite-code"
@@ -264,9 +266,9 @@ export default function CoachConnect({ connections }: { connections: CoachConnec
             disabled={!hydrated}
             readOnly={isPending}
             aria-describedby="coach-invite-code-hint coach-connect-status"
-            className={FIELD}
+            className={`${FIELD} sm:min-w-0 sm:flex-1`}
           />
-          <button type="submit" disabled={!hydrated} aria-disabled={blocked || !hydrated} className={`${PRIMARY} disabled:opacity-50`}>
+          <button type="submit" disabled={!hydrated} aria-disabled={blocked || !hydrated} className={`${PRIMARY} sm:shrink-0 disabled:opacity-50`}>
             {isPending && <Loader2 size={16} className="animate-spin" aria-hidden="true" />}
             {isPending ? "Connecting" : "Connect"}
           </button>
