@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import {
   querySavedClubs,
@@ -12,6 +14,7 @@ import {
   type SavedClubsPostgrestResponse,
   type SavedClubsSupabaseClient,
 } from "@/lib/equipment/saved-clubs";
+import ClubSelector from "@/components/equipment/ClubSelector";
 
 /**
  * Slice 2 — shared saved-club selector foundation.
@@ -848,5 +851,98 @@ describe("EQC2 — slice boundaries hold", () => {
     expect(savedClubsCode).not.toContain("queryCanonicalEquipmentCatalog");
     expect(savedClubsCode).not.toContain("lib/equipment/catalog");
     expect(clubSelectorCode).not.toContain("queryCanonicalEquipmentCatalog");
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// AG-WEB-READY-10-P26 — the manufacturer is shown once
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe("saved-club query — a model that already leads with its manufacturer (P26)", () => {
+  const quantum = {
+    club_type: "Iron",
+    club_designation: "7I",
+    brand: "Callaway",
+    model: "Callaway Quantum Max Irons",
+  };
+
+  function optionsOf(clubs: readonly SelectableClub[], selectedClubId: string | null) {
+    // The component is compiled to classic JSX here, which reads the global React.
+    (globalThis as { React?: typeof React }).React = React;
+    const html = renderToStaticMarkup(
+      React.createElement(ClubSelector, { clubs, selectedClubId, onChange: () => undefined, id: "club" })
+    );
+    return Array.from(html.matchAll(/<option value="([^"]*)"( selected="")?>([^<]*)<\/option>/g)).map((m) => ({
+      id: m[1],
+      selected: m[2] !== undefined,
+      text: m[3],
+    }));
+  }
+
+  it("names the club once and leaves the saved row as it was", async () => {
+    const saved = row(quantum);
+    const before = { ...saved };
+    const clubs = await clubsFor([saved]);
+
+    expect(clubs).toEqual([
+      { id: ID_A, clubType: "Iron", displayName: "7I · Callaway Quantum Max Irons", isPrimary: false },
+    ]);
+    expect(saved).toEqual(before);
+  });
+
+  it("keeps a custom club's repeated word", async () => {
+    expect(
+      await displayNameFor({ custom_club: true, brand: null, model: null, custom_brand: "Acme", custom_model: "Acme One" })
+    ).toBe("Acme Acme One");
+  });
+
+  it("adds the primary suffix after the corrected name, unchanged", async () => {
+    const options = optionsOf(await clubsFor([row({ ...quantum, is_primary: true })]), null);
+    expect(options).toEqual([
+      { id: "", selected: true, text: "No club selected" },
+      { id: ID_A, selected: false, text: "7I · Callaway Quantum Max Irons — Primary" },
+    ]);
+  });
+
+  it("keeps two clubs that now share a name apart by id, ties broken by id", async () => {
+    const rows = [
+      row({ ...quantum, id: ID_C }),
+      row({ ...quantum, id: ID_B, model: "Quantum Max Irons" }),
+      row({ ...quantum, id: ID_A }),
+    ];
+    const clubs = await clubsFor(rows);
+    expect(new Set(clubs.map((c) => c.displayName))).toEqual(new Set(["7I · Callaway Quantum Max Irons"]));
+    expect(clubs.map((c) => c.id)).toEqual([ID_A, ID_B, ID_C]);
+    expect(await clubsFor([...rows].reverse())).toEqual(clubs);
+
+    for (const chosen of [ID_A, ID_B, ID_C]) {
+      const selected = optionsOf(clubs, chosen).filter((option) => option.selected);
+      expect(selected.map((option) => option.id), "a shared name never moves the selection").toEqual([chosen]);
+    }
+  });
+
+  it("still orders by type, then primary, then the shown name, then id", async () => {
+    const clubs = await clubsFor([
+      row({ ...quantum, id: ID_A, club_designation: null, model: "Callaway Zed Irons" }),
+      row({ ...quantum, id: ID_B, club_designation: null, model: "Callaway Apex Irons" }),
+      row({ ...quantum, id: ID_C, club_designation: null, brand: "PING", model: "PING i240", is_primary: true }),
+      row({ ...quantum, id: USER_ID, club_type: "Driver", club_designation: null, model: "Callaway Zz Driver" }),
+    ]);
+    expect(clubs.map((c) => [c.id, c.displayName])).toEqual([
+      [USER_ID, "Callaway Zz Driver"],
+      [ID_C, "PING i240"],
+      [ID_B, "Callaway Apex Irons"],
+      [ID_A, "Callaway Zed Irons"],
+    ]);
+  });
+
+  it("orders by the corrected name, so a club no longer sorts under its repeated manufacturer", async () => {
+    const i240 = row({ club_type: "Iron", id: ID_A, brand: "PING", model: "PING i240" });
+    const i230 = row({ club_type: "Iron", id: ID_B, brand: "PING", model: "i230" });
+    // Joined as before, "PING PING i240" would come ahead of "PING i230".
+    expect((await clubsFor([i240, i230])).map((c) => [c.id, c.displayName])).toEqual([
+      [ID_B, "PING i230"],
+      [ID_A, "PING i240"],
+    ]);
   });
 });

@@ -622,6 +622,60 @@ describe("GET /api/v1/bag", () => {
     expect(payload.data.clubs[0].clubDesignation).toBe("7I");
   });
 
+  it("37c. shows the manufacturer once when the model already leads with it, and publishes every stored field unchanged (P26)", async () => {
+    const catalogClub = bagRow({ brand: "Callaway", model: "Callaway Quantum Max Irons", loft_deg: null, is_primary: true });
+    const typedClub = bagRow({ id: "cccccccc-0000-4000-8000-00000000000c", brand: "Callaway", model: "Quantum Max Irons" });
+    const customClub = bagRow({
+      id: "dddddddd-0000-4000-8000-00000000000d",
+      brand: null,
+      model: null,
+      custom_club: true,
+      custom_brand: "Acme",
+      custom_model: "Acme One",
+    });
+    const { payload } = await bagPayload([catalogClub, typedClub, customClub]);
+
+    const shared = { clubType: "Iron", clubDesignation: "7I", shaftFlex: "Stiff", shaftWeight: 105, createdAt: "2026-06-02T00:22:28.278Z" };
+    expect(payload.data.clubs).toEqual([
+      {
+        ...shared,
+        id: "bbbbbbbb-0000-4000-8000-00000000000b",
+        displayName: "7I · Callaway Quantum Max Irons",
+        brand: "Callaway",
+        model: "Callaway Quantum Max Irons",
+        customClub: false,
+        customBrand: null,
+        customModel: null,
+        loftDeg: null,
+        isPrimary: true,
+      },
+      {
+        ...shared,
+        id: "cccccccc-0000-4000-8000-00000000000c",
+        displayName: "7I · Callaway Quantum Max Irons",
+        brand: "Callaway",
+        model: "Quantum Max Irons",
+        customClub: false,
+        customBrand: null,
+        customModel: null,
+        loftDeg: 30.5,
+        isPrimary: false,
+      },
+      {
+        ...shared,
+        id: "dddddddd-0000-4000-8000-00000000000d",
+        displayName: "7I · Acme Acme One",
+        brand: null,
+        model: null,
+        customClub: true,
+        customBrand: "Acme",
+        customModel: "Acme One",
+        loftDeg: 30.5,
+        isPrimary: false,
+      },
+    ]);
+  });
+
   it("38. preserves nulls on standard and custom fields", async () => {
     const { payload } = await bagPayload([
       bagRow({
@@ -751,7 +805,9 @@ describe("equipment slice source contract", () => {
     ["lib/api-v1-foundation.test.ts", "8379a48d0b48365378421d5adf4c8747905ea4d912ad9588b5fa4abf97c33987"],
     ["app/api/v1/swing-data/route.ts", "fc6b3a5c6d2834d8c3ac58666e6f00159b29ab4eb0454d8d87e521bcf5daa135"],
     ["lib/equipment/catalog.ts", "88303c5b51838bd16562246a3ee27379b4e39feacddf0e9ab8c102cb63195a7e"],
-    ["lib/equipment/club-display-name.ts", "6533d152a8bc8919e832f97669f35cab3a6f0249ffd5e538dc90be35bd9443d1"],
+    // AG-WEB-READY-10-P26 (reviewed, retargeted): a non-custom model that already begins with its saved brand is shown alone;
+    // the custom branch, the designation prefix and the separator are unchanged.
+    ["lib/equipment/club-display-name.ts", "d7c5a5c217f7be4fc82dbcafb16ab2fa1d7f503ae2743162c68018df95a9c990"],
   ];
 
   it.each(FROZEN)("51-58. %s remains byte-identical", (relativePath, expected) => {
