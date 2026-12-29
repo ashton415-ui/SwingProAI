@@ -653,7 +653,9 @@ describe("frozen read-only dependencies", () => {
     // narrow widths, arrival clear of the shell's bars and safe-area insets, visible focus); wording, handlers and timing unchanged.
     // AG-WEB-READY-10-P24 (retargeted from 2248d101…): layout classes and one accessible name (two columns from xl; the launch data controls' 44px targets, the remove control named, keyboard focus clear of the bars, the attach text and the full file name wrap); logic unchanged.
     // AG-WEB-READY-10-P24-A1 (retargeted from f4752695…): preview sizing and action placement between lg and xl, and keyboard focus kept on the club selector shown after a rotation; upload, trim and analysis logic unchanged.
-    ["app/(dashboard)/analyze/page.tsx", "d3e6276b1694f7dff80118a6f929ebf639b45db2c77757e0c00d8bc7bec3e621"],
+    // AG-WEB-READY-10-P25 (retargeted from d3e6276b…): workspace height, preview sizing and action placement from xl (visible viewport), and club focus follows a rotation only for keyboard use; upload, trim and analysis logic unchanged.
+    // AG-WEB-READY-10-P25-A1 (retargeted from 8d652ba1…): club focus also follows a rotation after a key changed the club following a tap; upload, trim and analysis logic unchanged.
+    ["app/(dashboard)/analyze/page.tsx", "0f623804634c65ae3448fc3966f9500c34fbe399055602be00833fe2b5c5bdb7"],
     // AG-WEB-READY-10-P4 (QA): the four requests' definition left the page, so it is pinned here too — the sender, the
     // web endpoints' boundary, the four web endpoints and the build-time opt-in in next.config.mjs.
     ["lib/protected-web-requests.ts", "61a4cf5265eb017745584e404c875c0cbcdf96ee613faca4bf2740b93b1fbd01"],

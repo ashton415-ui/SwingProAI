@@ -683,8 +683,9 @@ function formatYt(url: string) {
 
 // ─── Component ─────────────────────────────────────────────────────────────────
 /** AG-WEB-READY-10-P24-A1: the page draws the club selector twice, one per layout, and a rotation across xl hides the one in use.
+ *  P25: called only while a hardware keyboard is in use there; after a touch, focus() can open the system's own list by itself.
  *  If the hidden selector still holds keyboard focus, or the browser has just dropped focus from it for being hidden (`dropped`),
- *  focus moves to the one now shown. The select's value is shared state, so nothing is chosen and no picker opens. Any other
+ *  focus moves to the one now shown. The select's value is shared state, so nothing is chosen. Any other
  *  focused element, a disabled selector, or no focus at all is left alone. */
 function keepClubSelectorFocus(stackedPanel: HTMLElement | null, deckPanel: HTMLElement | null, dropped: EventTarget | null): void {
   const stacked = stackedPanel?.querySelector("select");
@@ -693,9 +694,10 @@ function keepClubSelectorFocus(stackedPanel: HTMLElement | null, deckPanel: HTML
   const focused = document.activeElement;
   const active = !focused || focused === document.body ? dropped : focused;
   const from = active === stacked ? stacked : active === deck ? deck : null;
-  if (!from || from.disabled || from.getClientRects().length > 0) return;
-  const to = from === stacked ? deck : stacked;
-  if (!to.disabled && to.getClientRects().length > 0) to.focus();
+  if (!from || from.disabled) return;
+  // P25-A1: in a quick turn and back, a selector that lost focus while hidden can already be shown again
+  const to = from.getClientRects().length > 0 ? from : from === stacked ? deck : stacked;
+  if (to !== focused && !to.disabled && to.getClientRects().length > 0) to.focus();
 }
 
 export default function AnalyzePage() {
@@ -994,29 +996,100 @@ export default function AnalyzePage() {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   // P24-A1: a rotation reaches the page as `resize`, and the browser drops focus from the hidden selector just before or just after
-  // it. A drop seen first is kept only for that resize: any focus, press or key in between is the golfer's own move and clears it.
+  // it. A drop seen first is kept only for that resize: any focus, press or new key in between is the golfer's own move and clears it.
+  // P25: focus follows only a golfer using the keyboard on the selector; a press, or focus going elsewhere, ends that.
+  // P25-A1: they reached it with Tab, or a key changed the club there, also after a tap. A change alone proves neither: the system's
+  // own list reports one without a press, and may keep key releases or send them late. The proof is a repeat, or the release on the
+  // selector, of a key that was not pressed after the change or held through a press. After a tap it must also have made the change
+  // itself, at once: a key that only opened the list is well before the choice in it. The list hides the keys pressed inside it, so
+  // there the release of Enter or Space, which choose, is the proof. A turn before a key's release waits for it.
+  // Input events alone decide, never the device.
   const stackedClubRef = useRef<HTMLDivElement>(null);
   const deckClubRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (typeof window === "undefined") return;
     let dropped: EventTarget | null = null;
+    let waiting: EventTarget | null = null;
+    let tabHeld = false;
+    let byTab = false;
+    let byKeyboard = false;
+    let unconfirmed = false;
+    const held = new Map<string, { as: "maker" | "repeating" | "later" | "void"; at: number }>();
+    const canChoose = /^(Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown|Enter|.)$/;
+    const isClub = (el: EventTarget | null) => !!el && [stackedClubRef, deckClubRef].some((panel) => panel.current?.querySelector("select") === el);
+    const release = () => {
+      unconfirmed = false; tabHeld = false; waiting = null;
+      if (byTab) held.clear();
+      else held.forEach((key) => { key.as = "void"; });
+    };
     const onFocusOut = (e: FocusEvent) => {
       const el = e.target;
       dropped = el instanceof HTMLSelectElement && !el.disabled && !e.relatedTarget && el.getClientRects().length === 0 ? el : null;
     };
-    const forget = () => { dropped = null; };
+    const onFocusIn = (e: FocusEvent) => {
+      byTab = isClub(e.target) && (tabHeld || byTab);
+      byKeyboard = isClub(e.target) && (tabHeld || byKeyboard);
+      unconfirmed = false; waiting = null; dropped = null;
+    };
+    const onPress = () => { byTab = false; release(); byKeyboard = false; dropped = null; };
+    const onKeyDown = (e: WindowEventMap["keydown"]) => {
+      const code = e.code || e.key;
+      tabHeld = e.key === "Tab";
+      if (e.repeat) {
+        const key = held.get(code);
+        if (key) key.at = performance.now();
+        if (key && key.as === "maker" && unconfirmed && isClub(e.target)) { key.as = "repeating"; byKeyboard = true; unconfirmed = false; }
+        return;
+      }
+      const usable = isClub(e.target) && (byTab || canChoose.test(e.key));
+      held.set(code, { as: !usable ? "void" : unconfirmed ? "later" : "maker", at: performance.now() });
+      waiting = null; dropped = null;
+    };
+    const onKeyUp = (e: WindowEventMap["keyup"]) => {
+      const code = e.code || e.key;
+      const key = held.get(code);
+      held.delete(code);
+      tabHeld = false;
+      if (!unconfirmed || (key ? key.as === "later" || key.as === "void" : !byTab && e.key !== "Enter" && e.key !== " ")) return;
+      const turned = key && (e.target === document.body || e.target === waiting) ? waiting : null;
+      byKeyboard = isClub(e.target) || !!turned;
+      unconfirmed = false; waiting = null;
+      if (turned) keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, turned);
+    };
+    const onChoice = (e: Event) => {
+      if (!isClub(e.target)) return;
+      const now = performance.now();
+      byKeyboard = false; waiting = null;
+      held.forEach((key) => {
+        const madeIt = now - key.at < 150;
+        if (key.as === "repeating" && madeIt) byKeyboard = true;
+        else if (key.as !== "void") key.as = madeIt || (byTab && key.as !== "later") ? "maker" : "void";
+      });
+      unconfirmed = !byKeyboard;
+    };
     const onResize = () => {
       const last = dropped;
       dropped = null;
-      keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, last);
+      if (byKeyboard) keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, last);
+      else if (unconfirmed && Array.from(held.values()).some((key) => key.as === "maker")) waiting = last ?? (isClub(document.activeElement) ? document.activeElement : waiting);
     };
     window.addEventListener("resize", onResize);
     window.addEventListener("focusout", onFocusOut);
-    for (const type of ["focusin", "pointerdown", "keydown"]) window.addEventListener(type, forget, true);
+    window.addEventListener("focusin", onFocusIn, true);
+    window.addEventListener("pointerdown", onPress, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", release);
+    window.addEventListener("change", onChoice, true);
     return () => {
       window.removeEventListener("resize", onResize);
       window.removeEventListener("focusout", onFocusOut);
-      for (const type of ["focusin", "pointerdown", "keydown"]) window.removeEventListener(type, forget, true);
+      window.removeEventListener("focusin", onFocusIn, true);
+      window.removeEventListener("pointerdown", onPress, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", release);
+      window.removeEventListener("change", onChoice, true);
     };
   }, []);
   // AG-WEB-READY-10-P3 (UX review): the preview's error message sits below the preview; when it appears it is brought
@@ -2083,10 +2156,13 @@ export default function AnalyzePage() {
     // AG-WEB-READY-10-P24: two columns (the 600px workspace beside the results deck) only from xl (1280px), where the deck
     // keeps a usable width beside the sidebar; below xl the workspace is full width with the deck below it, and the club
     // panel shown is the one above capture. The sidebar itself still appears at lg.
-    <div className="flex flex-col xl:h-screen xl:flex-row xl:overflow-hidden">
+    // P25: from xl the height is the small viewport's (100vh, the fallback, is taller than what a tablet browser shows while its bars are
+    // on screen, which put the trim handles below the fold), less the bottom safe area.
+    <div className="flex flex-col xl:h-screen xl:flex-row xl:overflow-hidden xl:h-svh xl:pb-[env(safe-area-inset-bottom)]">
 
       {/* ── LEFT: Video workspace ── */}
-      <div className="w-full xl:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative">
+      {/* P25: on a short screen, with larger type or a long message, this column scrolls instead of cutting off the timeline */}
+      <div className="w-full xl:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative xl:overflow-y-auto">
 
         {/* AG-WEB-READY-10-P24-A1: with a clip open between lg and xl, the club row, preview, action and timeline share one screen
             (at least the small viewport's height, less the bottom safe area) and the preview takes what the others leave. It is a
@@ -2257,13 +2333,13 @@ export default function AnalyzePage() {
           )}
         </div>
         ) : (
-          <div className="flex-1 relative bg-[#050505] flex flex-col items-center justify-center overflow-hidden lg:max-xl:basis-0 lg:max-xl:overflow-visible">
-            <div className="relative max-h-[75%] max-w-full flex items-center justify-center lg:max-xl:basis-0 lg:max-xl:grow lg:max-xl:w-full lg:max-xl:max-h-none lg:max-xl:min-h-56"
+          <div className="flex-1 relative bg-[#050505] flex flex-col items-center justify-center overflow-hidden lg:basis-0 lg:overflow-visible">
+            <div className="relative max-h-[75%] max-w-full flex items-center justify-center lg:basis-0 lg:grow lg:w-full lg:max-h-none lg:min-h-56"
               style={{ aspectRatio: videoAspect ?? "auto" }}>
-              <video ref={videoRef} src={previewUrl} className="max-h-full max-w-full object-contain lg:max-xl:absolute lg:max-xl:inset-0 lg:max-xl:w-full lg:max-xl:h-full" playsInline />
+              <video ref={videoRef} src={previewUrl} className="max-h-full max-w-full object-contain lg:absolute lg:inset-0 lg:w-full lg:h-full" playsInline />
             </div>
 
-            {/* HUD telemetry overlay */}
+            {/* HUD telemetry overlay (P25: from xl it sits above the video in the flow, so it does not cover the golfer) */}
             {result && (() => {
               const hasLaunchData = result.metrics.swingSpeed > 0 || result.metrics.ballSpeed > 0;
               const hudItems = [
@@ -2272,7 +2348,7 @@ export default function AnalyzePage() {
                 { label: "Smash", value: result.metrics.smashFactor.toFixed(2), unit: "", color: "text-amber-400" },
               ];
               return (
-                <div className="absolute top-4 left-4 z-30">
+                <div className="absolute top-4 left-4 z-30 xl:static xl:order-first xl:self-start xl:shrink-0 xl:p-4">
                   <div className="bg-black/70 backdrop-blur-md border border-white/10 px-5 py-3 rounded-2xl flex items-center gap-5 shadow-2xl">
                     {hasLaunchData ? hudItems.map((m, i) => (
                       <div key={i} className="text-center">
@@ -2300,9 +2376,9 @@ export default function AnalyzePage() {
               </div>
             )}
 
-            {/* Action bar (P24-A1: between lg and xl it follows the video in the flow, so it never covers the golfer) */}
+            {/* Action bar (P24-A1, P25: from lg it follows the video in the flow, so it never covers the golfer) */}
             {!isAnalyzing && !isTrimming && (
-              <div className="absolute bottom-4 left-4 right-4 z-40 lg:max-xl:static lg:max-xl:shrink-0 lg:max-xl:w-full lg:max-xl:p-4">
+              <div className="absolute bottom-4 left-4 right-4 z-40 lg:static lg:shrink-0 lg:w-full lg:p-4">
                 {!result ? (
                   isPuttingCapture && !canUsePuttingAnalysis(userTier) ? (
                     /* Deliberately inert: no click handler, no alternative execution
@@ -2377,7 +2453,7 @@ export default function AnalyzePage() {
         )}
 
         {/* ── Timeline Scrubber ── */}
-        <div className="h-28 bg-golf-header border-t border-white/10 px-6 flex flex-col justify-center">
+        <div className="h-28 xl:shrink-0 bg-golf-header border-t border-white/10 px-6 flex flex-col justify-center">
           {previewUrl && duration > 0 ? (
             <>
               <div className="flex justify-between text-[10px] font-mono font-black text-gray-500 mb-2">

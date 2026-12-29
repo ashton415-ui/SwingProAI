@@ -419,6 +419,9 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
     const { root } = getAnalyzePageLayoutClasses(source);
     const tokens = root.split(/\s+/).filter(Boolean);
     expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:h-screen"`).toContain("xl:h-screen");
+    // P25: 100vh is only the fallback; the height that counts is what Safari shows with its bars on screen, less the safe area
+    expect(tokens.filter((x) => /^xl:(h|pb)-/.test(x))).toEqual(["xl:h-screen", "xl:h-svh", "xl:pb-[env(safe-area-inset-bottom)]"]);
+    expect(tokens.filter((x) => /(^|:)(min-|max-)?h-/.test(x) && !x.startsWith("xl:"))).toEqual([]);
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:h-screen" (full height before xl)`).not.toContain("lg:h-screen");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "h-screen"`).not.toContain("h-screen");
     expect(root, `${ANALYZE_PAGE_FILE}: root unexpectedly still contains "h-[calc(100vh-0px)]"`).not.toContain("h-[calc(100vh-0px)]");
@@ -1614,10 +1617,11 @@ describe("Telemetry swing estimates — narrow-screen containment", () => {
   });
 });
 
-// AG-WEB-READY-10-P24-A1: with a clip open between lg and xl, the club row, preview, action and timeline fit one screen. The drawn
+// AG-WEB-READY-10-P24-A1, P25: with a clip open from lg, the workspace's preview, action and timeline (and the club row before xl) fit one screen. The drawn
 // geometry is measured in a real browser by the work order's evidence run; these checks pin the classes it depends on.
-describe("Analyze Swing — tablet preview fits one screen between lg and xl", () => {
+describe("Analyze Swing — tablet preview fits one screen between lg and xl, and the workspace from xl", () => {
   const RANGE = "lg:max-xl:";
+  const WIDE = "lg:";
   const classesAt = (source: string, anchor: string): string[] => {
     const at = source.indexOf(anchor);
     expect(at, `${ANALYZE_PAGE_FILE}: could not locate ${anchor}`).toBeGreaterThanOrEqual(0);
@@ -1626,7 +1630,7 @@ describe("Analyze Swing — tablet preview fits one screen between lg and xl", (
     expect(quoted, `${ANALYZE_PAGE_FILE}: no class list after ${anchor}`).not.toBeNull();
     return quoted![1].split(/\s+/).filter(Boolean);
   };
-  const ranged = (tokens: string[]) => tokens.filter((x) => x.startsWith(RANGE)).map((x) => x.slice(RANGE.length)).sort();
+  const ranged = (tokens: string[], range = RANGE) => tokens.filter((x) => x.startsWith(range)).map((x) => x.slice(range.length)).sort();
   const WRAPPER = "wrapper adds no box. */}";
   const PREVIEW = "        ) : (\n          <div className=\"flex-1 relative";
   const source = readSource(ANALYZE_PAGE_FILE).replace(/\r\n/g, "\n");
@@ -1640,23 +1644,39 @@ describe("Analyze Swing — tablet preview fits one screen between lg and xl", (
 
   it("the preview takes the space that is left, and may grow past the screen instead of clipping", () => {
     expect(source.split(PREVIEW)).toHaveLength(2);
-    expect(ranged(source.split(PREVIEW)[1].split('"')[0].split(/\s+/))).toEqual(["basis-0", "overflow-visible"]);
+    expect(ranged(source.split(PREVIEW)[1].split('"')[0].split(/\s+/), WIDE)).toEqual(["basis-0", "overflow-visible"]);
   });
 
   it("the whole frame is drawn inside that space without cropping", () => {
     const at = source.indexOf(PREVIEW);
     const frame = source.slice(at + PREVIEW.length).match(/<div className="([^"]*)"\n\s*style=\{\{ aspectRatio: videoAspect \?\? "auto" \}\}>/);
     expect(frame).not.toBeNull();
-    expect(ranged(frame![1].split(/\s+/))).toEqual(["basis-0", "grow", "max-h-none", "min-h-56", "w-full"]);
+    expect(ranged(frame![1].split(/\s+/), WIDE)).toEqual(["basis-0", "grow", "max-h-none", "min-h-56", "w-full"]);
     const video = classesAt(source, "<video ref={videoRef}");
     expect(video).toContain("object-contain");
-    expect(ranged(video)).toEqual(["absolute", "h-full", "inset-0", "w-full"]);
+    expect(ranged(video, WIDE)).toEqual(["absolute", "h-full", "inset-0", "w-full"]);
   });
 
-  it("the action follows the frame in the flow, and stays an overlay in every other layout", () => {
+  it("the action follows the frame in the flow from lg, and stays an overlay below it", () => {
     const tokens = classesAt(source, "never covers the golfer) */}");
-    expect(tokens.filter((x) => !x.startsWith(RANGE))).toEqual(["absolute", "bottom-4", "left-4", "right-4", "z-40"]);
-    expect(ranged(tokens)).toEqual(["p-4", "shrink-0", "static", "w-full"]);
+    expect(tokens.filter((x) => !x.startsWith(WIDE))).toEqual(["absolute", "bottom-4", "left-4", "right-4", "z-40"]);
+    expect(ranged(tokens, WIDE)).toEqual(["p-4", "shrink-0", "static", "w-full"]);
+  });
+
+  it("P25: from xl the telemetry card sits above the video in the flow instead of over it", () => {
+    const card = classesAt(source, "so it does not cover the golfer) */}");
+    expect(card.filter((x) => !x.startsWith("xl:"))).toEqual(["absolute", "top-4", "left-4", "z-30"]);
+    expect(ranged(card, "xl:")).toEqual(["order-first", "p-4", "self-start", "shrink-0", "static"]);
+  });
+
+  it("P25: from xl the workspace column scrolls when its content is taller, and the timeline is never squeezed", () => {
+    const left = getAnalyzePageLayoutClasses(source).left.split(/\s+/);
+    expect(left).toContain("xl:overflow-y-auto");
+    expect(left.filter((x) => /overflow-(y-)?(hidden|clip)/.test(x))).toEqual([]);
+    const timeline = classesAt(source, "{/* ── Timeline Scrubber ── */}");
+    expect(timeline).toEqual(expect.arrayContaining(["h-28", "xl:shrink-0"]));
+    // no height is a guess at the browser's bars
+    expect(source).not.toMatch(/calc\(100(vh|svh|dvh)|innerHeight|visualViewport/);
   });
 
   it("the order stays club, preview, action, message, timeline, results", () => {
