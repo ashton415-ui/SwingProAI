@@ -36,6 +36,7 @@ import {
   getHistoricalEquipmentDisplayNameConsensus,
 } from "@/lib/equipment/historical-equipment-display-name";
 import { CLUB_DISPLAY_NAME_SEPARATOR } from "@/lib/equipment/club-display-name";
+import { toAnalysisResultV1 } from "@/lib/api/v1-analysis-result-dto";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.join(__dirname, "..");
@@ -378,6 +379,153 @@ describe("EQ5F-A helper — consensus", () => {
         v2({ club_designation: "8I" }),
       ]),
     ).toBeNull();
+  });
+});
+
+// ============================================================================
+// P27. A catalog club's brand is shown once; what was recorded still decides
+// ============================================================================
+//
+// The catalog's full model name repeats the brand saved beside it. The expected
+// strings below are written out by hand, never computed from the helper.
+
+const NO_IDENTITY: Snapshot = {
+  entered_brand: null,
+  entered_model: null,
+  manufacturer: null,
+  model: null,
+};
+
+function entered(brand: unknown, model: unknown, overrides: Snapshot = {}): Snapshot {
+  return v2({
+    ...NO_IDENTITY,
+    club_designation: "7I",
+    entered_brand: brand,
+    entered_model: model,
+    ...overrides,
+  });
+}
+
+function canonical(brand: unknown, model: unknown, overrides: Snapshot = {}): Snapshot {
+  return entered(null, null, {
+    manufacturer: { canonical_name: brand },
+    model: { canonical_name: model },
+    ...overrides,
+  });
+}
+
+const FULL_MODEL = "Callaway Quantum Max Irons";
+const ONCE = "7I · Callaway Quantum Max Irons";
+const AS_RECORDED = "7I · Callaway Callaway Quantum Max Irons";
+
+const REPEATED = entered("Callaway", FULL_MODEL);
+const SHORT_MODEL = entered("Callaway", "Quantum Max Irons");
+const CUSTOM = entered(null, null, {
+  custom_club: true,
+  custom_brand: "Callaway",
+  custom_model: FULL_MODEL,
+});
+const CANONICAL = canonical("Callaway", FULL_MODEL);
+const NAMELESS = entered(null, null);
+const SIX_IRON = entered("Callaway", FULL_MODEL, { club_designation: "6I" });
+
+describe("EQ5F-A helper — a repeated catalog brand is shown once", () => {
+  it.each<[string, Snapshot, string | null]>([
+    ["entered text", REPEATED, ONCE],
+    ["canonical names", CANONICAL, ONCE],
+    ["another designation", SIX_IRON, "6I · Callaway Quantum Max Irons"],
+    ["no designation", entered("Callaway", FULL_MODEL, { club_designation: null }), FULL_MODEL],
+    ["a V1 snapshot", entered("Callaway", FULL_MODEL, { schema_version: 1 }), FULL_MODEL],
+    ["an illegal designation", entered("Callaway", FULL_MODEL, { club_designation: "3W" }), FULL_MODEL],
+    ["a multiword brand", entered("Cobra Golf", "Cobra Golf King Tec"), "7I · Cobra Golf King Tec"],
+    ["a repeat inside the model", entered("PING", "PING PING i230"), "7I · PING PING i230"],
+    ["odd spacing inside the model", entered("PING", "PING   i230  (JP)"), "7I · PING   i230  (JP)"],
+    ["text that needs trimming", entered("  PING ", " PING i230 "), "7I · PING i230"],
+  ])("corrects %s", (_label, snapshot, expected) => {
+    expect(getHistoricalEquipmentDisplayName(snapshot)).toBe(expected);
+  });
+
+  it.each<[string, Snapshot, string | null]>([
+    ["a model without the brand", SHORT_MODEL, ONCE],
+    ["a different case", entered("PING", "Ping i230"), "7I · PING Ping i230"],
+    ["a brand that only starts a longer word", entered("PING", "PINGMAN i230"), "7I · PING PINGMAN i230"],
+    ["a brand later in the model", entered("PING", "The PING i230"), "7I · PING The PING i230"],
+    ["a brand followed by punctuation", entered("PING", "PING-i230"), "7I · PING PING-i230"],
+    ["a brand followed by a tab", entered("PING", "PING\ti230"), "7I · PING PING\ti230"],
+    ["a brand followed by a no-break space", entered("PING", "PING\u00a0i230"), "7I · PING PING\u00a0i230"],
+    ["a model that is only the brand", entered("PING", "PING "), "7I · PING PING"],
+    ["pattern characters in the brand", entered("P.NG", "PING i230"), "7I · P.NG PING i230"],
+    ["a composed and a decomposed accent", entered("Caf\u00e9", "Cafe\u0301 One"), "7I · Caf\u00e9 Cafe\u0301 One"],
+    ["a brand with no model", entered("Callaway", null), "7I · Callaway"],
+    ["a model with no brand", entered(null, FULL_MODEL), ONCE],
+    ["no identity", NAMELESS, null],
+  ])("leaves %s as recorded", (_label, snapshot, expected) => {
+    expect(getHistoricalEquipmentDisplayName(snapshot)).toBe(expected);
+  });
+
+  it("never completes one tier from another", () => {
+    const names = { manufacturer: { canonical_name: "Callaway" }, model: { canonical_name: FULL_MODEL } };
+    expect(getHistoricalEquipmentDisplayName(entered("Callaway", null, names))).toBe("7I · Callaway");
+    expect(getHistoricalEquipmentDisplayName(entered("PING", "PING i230", names))).toBe("7I · PING i230");
+  });
+
+  it("keeps a custom club word for word, whichever tier names it", () => {
+    expect(getHistoricalEquipmentDisplayName(CUSTOM)).toBe(AS_RECORDED);
+    const unnamed = { custom_club: true, custom_brand: "  ", custom_model: null };
+    expect(getHistoricalEquipmentDisplayName(entered("Callaway", FULL_MODEL, unnamed))).toBe(AS_RECORDED);
+    expect(getHistoricalEquipmentDisplayName(canonical("Callaway", FULL_MODEL, unnamed))).toBe(AS_RECORDED);
+  });
+
+  it.each([[undefined], [null], ["false"], ["true"], [0], [1], [{}]])(
+    "changes nothing when the custom flag is %j, which proves nothing",
+    (custom_club) => {
+      expect(getHistoricalEquipmentDisplayName(entered("Callaway", FULL_MODEL, { custom_club }))).toBe(AS_RECORDED);
+      expect(getHistoricalEquipmentDisplayName(canonical("Callaway", FULL_MODEL, { custom_club }))).toBe(AS_RECORDED);
+    },
+  );
+});
+
+describe("EQ5F-A helper — consensus is judged on what was recorded", () => {
+  function everyOrder(group: readonly unknown[]): unknown[][] {
+    if (group.length < 2) return [[...group]];
+    return group.flatMap((first, i) =>
+      everyOrder([...group.slice(0, i), ...group.slice(i + 1)]).map((rest) => [first, ...rest]),
+    );
+  }
+
+  it.each<[string, unknown[], string | null]>([
+    ["only nameless records", [NAMELESS, null], null],
+    ["one repeated name", [REPEATED], ONCE],
+    ["entered and canonical agreeing", [REPEATED, CANONICAL], ONCE],
+    ["agreement beside a nameless record", [NAMELESS, REPEATED, CANONICAL], ONCE],
+    ["two records that would only look alike", [REPEATED, SHORT_MODEL], null],
+    ["the same beside a nameless record", [REPEATED, SHORT_MODEL, NAMELESS], null],
+    ["different designations", [REPEATED, SIX_IRON], null],
+    ["a custom club with the same words", [REPEATED, CUSTOM], AS_RECORDED],
+    ["a custom club among catalog records", [REPEATED, CUSTOM, CANONICAL], AS_RECORDED],
+    ["a custom club beside a nameless record", [REPEATED, CUSTOM, NAMELESS], AS_RECORDED],
+    ["a short model and a custom club", [SHORT_MODEL, CUSTOM], null],
+    ["all three spellings", [REPEATED, SHORT_MODEL, CUSTOM], null],
+  ])("%s, in every order and repeated", (_label, group, expected) => {
+    for (const order of everyOrder([...group, group[0]])) {
+      expect(getHistoricalEquipmentDisplayNameConsensus(order)).toBe(expected);
+    }
+  });
+});
+
+describe("EQ5F-A v1 result — carries the corrected name", () => {
+  it.each([["full_swing"], ["putting"], [null]] as const)("names the club for family %s", (analysis_family) => {
+    const view = {
+      id: "a", swing_video_id: null, status: "complete", analysis_family, equipment_snapshot: REPEATED,
+      created_at: null, score: null, feedback: null, tempo_ratio: null, swing_speed_mph: null, spine_angle: null,
+      hip_rotation: null, shoulder_rotation: null, full_swing_metrics: null, metrics: null, swing_highlights: [],
+      mechanical_deficiencies: [], putting_analysis: null, putting_score: null,
+    };
+    const name = (snapshot: unknown) =>
+      toAnalysisResultV1({ ...view, equipment_snapshot: snapshot }, { puttingAnalysis: false }).clubDisplayName;
+    expect(name(REPEATED)).toBe(ONCE);
+    expect(name(CUSTOM)).toBe(AS_RECORDED);
+    expect(name(null)).toBeNull();
   });
 });
 
