@@ -62,6 +62,50 @@ const CHECKOUT_NOTICES: Record<string, string> = {
   paused: "Checkout did not start: new memberships are paused. You have not been charged.",
 };
 
+/**
+ * P23: one read of the account's own row. Only a row the read actually returned counts: no row, a query error (the client
+ * also reports a failed request this way) or a read that throws gives null, so nothing about the plan is inferred from it.
+ * Next.js control flow that escapes the read (an error carrying a string digest, such as a redirect) is rethrown unchanged.
+ */
+async function readOwnRow<Response extends { data: unknown; error: unknown }>(
+  read: () => PromiseLike<Response>,
+): Promise<NonNullable<Response["data"]> | null> {
+  try {
+    const { data, error } = await read();
+    return !error && data !== null && typeof data === "object" ? data : null;
+  } catch (failure) {
+    if (typeof (failure as { digest?: unknown } | null)?.digest === "string") throw failure;
+    return null;
+  }
+}
+
+/**
+ * P23: the page when its own read failed — fixed wording and one retry, a full page load of this route made only when
+ * pressed. No plan, price, notice or billing control: none of them can be known without the row. On short screens (the
+ * shell's own 459 px height step) the spacing tightens so the message starts on the first screen; the transparent border
+ * is what forced colours paint as the retry's outline.
+ */
+function PlanUnavailable() {
+  return (
+    <div className="px-3 min-[256px]:px-6 py-10 [@media(max-height:459px)]:py-4">
+      <div className="max-w-xl mx-auto text-center">
+        <h1 className="text-2xl min-[200px]:text-4xl md:text-6xl font-black italic tracking-tighter uppercase text-white pr-[0.12em]">
+          Plan &amp; Billing
+        </h1>
+        <p role="alert" className="mt-8 [@media(max-height:459px)]:mt-4 px-5 py-4 rounded-2xl border border-amber-400/20 bg-amber-400/10 text-amber-300 text-sm font-medium">
+          We couldn&apos;t load your plan.
+        </p>
+        {/* A plain link: the retry is a full page load, so the browser's router cache can never answer it */}
+        <a href="/upgrade"
+          className="mt-6 [@media(max-height:459px)]:mt-4 inline-flex min-h-[44px] items-center justify-center px-6 py-3.5 border border-transparent bg-golf-green text-golf-dark font-black uppercase tracking-widest rounded-2xl text-[10px] hover:bg-[#22C55E] transition-all"
+        >
+          Try again
+        </a>
+      </div>
+    </div>
+  );
+}
+
 export default async function UpgradePage({
   searchParams,
 }: {
@@ -71,11 +115,14 @@ export default async function UpgradePage({
   if (!session) redirect("/login");
 
   const supabase = await createClient();
-  const { data: profile } = await supabase
-    .from("users")
-    .select("subscription_status, subscription_tier, role, stripe_customer_id")
-    .eq("id", session.user.id)
-    .single();
+  const profile = await readOwnRow(() =>
+    supabase
+      .from("users")
+      .select("subscription_status, subscription_tier, role, stripe_customer_id")
+      .eq("id", session.user.id)
+      .single(),
+  );
+  if (profile === null) return <PlanUnavailable />;
 
   const currentTier = profile?.subscription_tier ?? "none";
   const isAdmin = profile?.role === "admin";
@@ -85,6 +132,8 @@ export default async function UpgradePage({
   const canManage = canManageBilling(profile?.stripe_customer_id, status);
   const hasLiveSubscription = canManage && LIVE_SUBSCRIPTION_STATUSES.includes(status);
   const currentPlanName = hasLiveSubscription ? PLANS.find((p) => p.id === currentTier)?.name ?? null : null;
+  // P23: a canceled plan has ended, whatever tier is still stored with it
+  const planEnded = status === "canceled";
 
   const billing = searchParams?.billing;
   const checkout = searchParams?.checkout;
@@ -93,7 +142,7 @@ export default async function UpgradePage({
     (typeof checkout === "string" ? CHECKOUT_NOTICES[checkout] ?? null : null);
 
   return (
-    <div className="px-6 py-10">
+    <div className="px-3 min-[256px]:px-6 py-10">
       <div className="max-w-6xl mx-auto">
         {/* Header */}
         <div className="text-center mb-12">
@@ -101,7 +150,7 @@ export default async function UpgradePage({
             <Zap size={10} fill="currentColor" />
             Choose Your Plan
           </div>
-          <h1 className="text-4xl md:text-6xl font-black italic tracking-tighter uppercase text-white">
+          <h1 className="text-2xl min-[200px]:text-4xl md:text-6xl font-black italic tracking-tighter uppercase text-white pr-[0.12em]">
             Unlock Your Game
           </h1>
           {isAdmin && CHECKOUT_AVAILABLE && (
@@ -131,17 +180,17 @@ export default async function UpgradePage({
 
         {/* Plan & Billing — server-decided; no billing identifier is rendered */}
         {canManage && (
-          <div className="max-w-xl mx-auto mb-12 bg-golf-surface rounded-5xl p-8 border border-golf-green/20">
+          <div className="max-w-xl mx-auto mb-12 bg-golf-surface rounded-3xl min-[320px]:rounded-5xl p-3 min-[200px]:p-4 min-[320px]:p-8 border border-golf-green/20">
             <p className="text-[10px] font-black uppercase tracking-[0.2em] text-golf-green">Plan &amp; Billing</p>
             {hasLiveSubscription ? (
               <>
-                <h2 className="text-2xl font-black italic tracking-tighter uppercase text-white mt-3">
+                <h2 className="text-base min-[220px]:text-xl min-[280px]:text-2xl font-black italic tracking-tighter uppercase text-white mt-3 pr-[0.12em]">
                   {currentPlanName ?? "Your plan"}
                 </h2>
                 <p className="text-sm text-gray-400 mt-1">{STATUS_COPY[status]}</p>
               </>
             ) : (
-              <h2 className="text-2xl font-black italic tracking-tighter uppercase text-white mt-3">
+              <h2 className="text-base min-[220px]:text-xl min-[280px]:text-2xl font-black italic tracking-tighter normal-case min-[200px]:uppercase text-white mt-3 pr-[0.12em]">
                 Your subscription has ended
               </h2>
             )}
@@ -161,23 +210,24 @@ export default async function UpgradePage({
         {!hasLiveSubscription && (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {PLANS.map((plan) => {
-            const isCurrent = currentTier === plan.id;
+            // the stored tier's card keeps its inert slot; for a canceled plan it reads "Plan ended", never "Current Plan"
+            const isStoredTier = currentTier === plan.id;
 
             return (
               <div
                 key={plan.id}
-                className="relative bg-golf-surface rounded-5xl p-8 border border-white/5 flex flex-col"
+                className="relative bg-golf-surface rounded-3xl min-[320px]:rounded-5xl p-3 min-[200px]:p-4 min-[320px]:p-8 border border-white/5 flex flex-col"
               >
                 <div className="mb-8">
-                  <h3 className="text-2xl font-black italic tracking-tighter uppercase text-white">
+                  <h3 className="text-xl min-[200px]:text-2xl font-black italic tracking-tighter uppercase text-white">
                     {plan.name}
                   </h3>
-                  <p className="text-[9px] font-bold uppercase tracking-widest text-gray-600 mt-1">
+                  <p className="text-[9px] font-bold uppercase tracking-widest text-gray-400 mt-1">
                     {plan.target}
                   </p>
-                  <div className="flex items-end gap-1 mt-5">
-                    <span className="text-4xl font-mono font-black text-white">{plan.price}</span>
-                    <span className="text-gray-500 mb-1 text-sm">{plan.period}</span>
+                  <div className="flex flex-wrap items-end gap-x-1 mt-5 md:flex-col md:items-start xl:flex-row xl:items-end">
+                    <span className="text-2xl min-[200px]:text-4xl font-mono font-black text-white whitespace-nowrap">{plan.price}</span>
+                    <span className="text-gray-400 mb-1 text-sm whitespace-nowrap">{plan.period}</span>
                   </div>
                 </div>
 
@@ -188,12 +238,12 @@ export default async function UpgradePage({
                       {f}
                     </li>
                   ))}
-                  <li className="text-xs text-gray-600">Plan details are being updated.</li>
+                  <li className="text-xs text-gray-400">Plan details are being updated.</li>
                 </ul>
 
-                {isCurrent ? (
-                  <div className="w-full py-3.5 text-center bg-white/5 border border-white/10 text-gray-500 font-black uppercase tracking-widest rounded-2xl text-[10px]">
-                    Current Plan
+                {isStoredTier ? (
+                  <div className="w-full px-3 py-3.5 text-center bg-white/5 border border-white/10 text-gray-400 font-black uppercase tracking-widest rounded-2xl text-[10px]">
+                    {planEnded ? "Plan ended" : "Current Plan"}
                   </div>
                 ) : CHECKOUT_AVAILABLE ? (
                   <CheckoutButton
@@ -204,7 +254,7 @@ export default async function UpgradePage({
                 ) : (
                   <div
                     aria-disabled="true"
-                    className="w-full min-h-[44px] py-3.5 flex items-center justify-center text-center bg-white/5 border border-white/10 text-gray-500 font-black uppercase tracking-widest rounded-2xl text-[10px] cursor-not-allowed"
+                    className="w-full min-h-[44px] px-3 py-3.5 flex items-center justify-center text-center bg-white/5 border border-white/10 text-gray-400 font-black uppercase tracking-widest rounded-2xl text-[10px] cursor-not-allowed"
                   >
                     Temporarily unavailable
                   </div>
@@ -215,7 +265,7 @@ export default async function UpgradePage({
         </div>
         )}
 
-        <p className="text-center text-[10px] font-bold uppercase tracking-widest text-gray-700 mt-10">
+        <p className="text-center text-[10px] font-bold uppercase tracking-widest text-gray-400 mt-10">
           Secured by Stripe
         </p>
       </div>

@@ -1,5 +1,6 @@
 "use client";
 
+import NearbyServices from "@/components/dashboard/NearbyServices";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import VirtualBag, { type ClubRecord, type TelemetryStat } from "@/components/swing/VirtualBag";
@@ -100,6 +101,8 @@ export default function BagPageClient({
           </h1>
           <p className="text-sm text-gray-400 mt-1">{BAG_COPY.description}</p>
         </div>
+
+        <NearbyServices show="fitting" />
 
         {removeError && (
           <p

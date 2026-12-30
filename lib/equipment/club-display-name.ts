@@ -18,8 +18,15 @@
  *
  *   7I · PING G440
  *
- * A row with no designation reads exactly as it did before D4, so nothing about
- * an undesignated bag changes.
+ * A row with no designation shows its identity name alone.
+ *
+ * THE MANUFACTURER IS SHOWN ONCE
+ * ------------------------------
+ * A catalog selection saves the manufacturer in `brand` and the model's full
+ * published name in `model`, and most published names already begin with the
+ * manufacturer ("Callaway" + "Callaway Quantum Max Irons"). Such a row shows its
+ * model alone. See identityName for the exact rule. Only the shown name changes:
+ * the stored brand and model stay as they were saved.
  *
  * WHY THE PREFIX IS GATED, NOT ASSUMED
  * ------------------------------------
@@ -61,14 +68,20 @@ export type ClubDisplayNameInput = Pick<
 export const CLUB_DISPLAY_NAME_SEPARATOR = " · ";
 
 /**
- * The identity half of the name, unchanged from the pre-D4 behaviour both
- * consumers shared.
+ * The identity half of the name.
  *
  * Custom rows prefer their custom text, then any legacy text, then the word
  * "Custom" so the row stays nameable. Non-custom rows — canonical and legacy
  * alike, since a canonical selection stores a readable snapshot — use the saved
  * brand/model, falling back to the club type rather than inventing a
  * manufacturer or model.
+ *
+ * A non-custom model that begins with the exact saved brand, then a space, then
+ * more text is shown alone, so the manufacturer is not repeated. The comparison
+ * is literal and case-sensitive. It reads only these two texts, so a legacy row
+ * typed the same way follows the same rule. Every other pair ("Callaway" +
+ * "Odyssey ...") is joined as before. Custom text is always shown as entered,
+ * even where it repeats a word.
  */
 function identityName(club: ClubDisplayNameInput): string {
   if (club.custom_club) {
@@ -77,7 +90,15 @@ function identityName(club: ClubDisplayNameInput): string {
     return `${brandPart} ${modelPart}`.trim();
   }
 
-  const name = `${club.brand ?? ""} ${club.model ?? ""}`.trim();
+  const brand = club.brand ?? "";
+  const model = club.model ?? "";
+  const brandPrefix = `${brand} `;
+  const modelLeadsWithBrand =
+    brand.trim().length > 0 &&
+    model.startsWith(brandPrefix) &&
+    model.slice(brandPrefix.length).trim().length > 0;
+
+  const name = (modelLeadsWithBrand ? model : `${brand} ${model}`).trim();
   return name.length > 0 ? name : club.club_type;
 }
 

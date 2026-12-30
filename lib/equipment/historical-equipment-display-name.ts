@@ -39,6 +39,19 @@ import { CLUB_DISPLAY_NAME_SEPARATOR } from "@/lib/equipment/club-display-name";
  * caller fall back to what it had before.
  */
 
+/**
+ * Two readings of the same snapshot fields.
+ *
+ * `recorded` is the captured brand and model joined with nothing left out, and
+ * is what decides whether several analyses name the same club. `shown` is the
+ * text a reader sees; it differs only when a non-custom club's model already
+ * opens with its own brand.
+ */
+interface HistoricalName {
+  readonly recorded: string;
+  readonly shown: string;
+}
+
 /** The application's club-type vocabulary, as persisted into a snapshot. */
 const CLUB_TYPES: readonly ClubType[] = ["Driver", "Wood", "Hybrid", "Iron", "Wedge", "Putter"];
 
@@ -68,6 +81,22 @@ function joinIdentity(parts: readonly (string | null)[]): string | null {
   return usable.length > 0 ? usable.join(" ") : null;
 }
 
+/**
+ * Reads one brand/model tier, or null when neither piece survived.
+ *
+ * A catalog selection stores the full model name beside its brand ("Callaway"
+ * and "Callaway Quantum Max Irons"), so joining the two says the brand twice.
+ * Where the model already opens with that exact brand and a space, it is shown
+ * as it stands. The match is literal and case-sensitive, and both pieces are
+ * already trimmed, so a brand followed by a space is always followed by a name.
+ */
+function readTier(brand: string | null, model: string | null): HistoricalName | null {
+  const recorded = joinIdentity([brand, model]);
+  if (recorded === null) return null;
+  const modelLeadsWithBrand = brand !== null && model !== null && model.startsWith(`${brand} `);
+  return { recorded, shown: modelLeadsWithBrand ? model : recorded };
+}
+
 /** The club type, only when it is one this application recognises. */
 function readClubType(value: unknown): ClubType | null {
   if (typeof value !== "string") return null;
@@ -82,28 +111,30 @@ function readClubType(value: unknown): ClubType | null {
  * readable choice into exactly those fields at save time — so they carry the
  * identity as the golfer saw it. The canonical manufacturer/model names are the
  * last resort: still snapshot evidence, frozen at capture, never a live lookup.
+ *
+ * Only a stored `false` proves a club is not custom: both snapshot versions
+ * copy a not-null boolean column. A custom club, or a flag that proves nothing,
+ * keeps its recorded text word for word.
  */
-function identityOf(snapshot: Record<string, unknown>): string | null {
+function identityOf(snapshot: Record<string, unknown>): HistoricalName | null {
   if (snapshot.custom_club === true) {
     const custom = joinIdentity([
       usableText(snapshot.custom_brand),
       usableText(snapshot.custom_model),
     ]);
-    if (custom !== null) return custom;
+    if (custom !== null) return { recorded: custom, shown: custom };
   }
-
-  const entered = joinIdentity([
-    usableText(snapshot.entered_brand),
-    usableText(snapshot.entered_model),
-  ]);
-  if (entered !== null) return entered;
 
   const manufacturer = asRecord(snapshot.manufacturer);
   const model = asRecord(snapshot.model);
-  return joinIdentity([
-    manufacturer === null ? null : usableText(manufacturer.canonical_name),
-    model === null ? null : usableText(model.canonical_name),
-  ]);
+  const name =
+    readTier(usableText(snapshot.entered_brand), usableText(snapshot.entered_model)) ??
+    readTier(
+      manufacturer === null ? null : usableText(manufacturer.canonical_name),
+      model === null ? null : usableText(model.canonical_name),
+    );
+  if (name === null || snapshot.custom_club === false) return name;
+  return { recorded: name.recorded, shown: name.recorded };
 }
 
 /**
@@ -124,12 +155,8 @@ function designationOf(snapshot: Record<string, unknown>, clubType: ClubType): s
   return designation;
 }
 
-/**
- * The historical club name for one analysis, or null when the snapshot cannot
- * name a club. Never throws, and never returns a placeholder word: a caller
- * that gets null still has its own legacy fallback to use.
- */
-export function getHistoricalEquipmentDisplayName(snapshot: unknown): string | null {
+/** Both readings of one snapshot, designation included, or null when it names no club. */
+function resolveHistoricalName(snapshot: unknown): HistoricalName | null {
   const record = asRecord(snapshot);
   if (record === null) return null;
 
@@ -146,7 +173,18 @@ export function getHistoricalEquipmentDisplayName(snapshot: unknown): string | n
   if (identity === null) return null;
 
   const designation = designationOf(record, clubType);
-  return designation === null ? identity : `${designation}${CLUB_DISPLAY_NAME_SEPARATOR}${identity}`;
+  if (designation === null) return identity;
+  const prefix = `${designation}${CLUB_DISPLAY_NAME_SEPARATOR}`;
+  return { recorded: `${prefix}${identity.recorded}`, shown: `${prefix}${identity.shown}` };
+}
+
+/**
+ * The historical club name for one analysis, or null when the snapshot cannot
+ * name a club. Never throws, and never returns a placeholder word: a caller
+ * that gets null still has its own legacy fallback to use.
+ */
+export function getHistoricalEquipmentDisplayName(snapshot: unknown): string | null {
+  return resolveHistoricalName(snapshot)?.shown ?? null;
 }
 
 /**
@@ -159,21 +197,27 @@ export function getHistoricalEquipmentDisplayName(snapshot: unknown): string | n
  * preferring one, so this reports no consensus rather than picking the first,
  * the newest or the highest-scoring. Disagreement is a fact about the data, and
  * quietly resolving it would present one analysis's equipment as the video's.
+ *
+ * Agreement is judged on the recorded text, so showing a brand once can never
+ * make two different records look alike. Where the records agree but would be
+ * shown differently (a custom club beside a catalog club), the text they all
+ * recorded is shown.
  */
 export function getHistoricalEquipmentDisplayNameConsensus(
   snapshots: readonly unknown[],
 ): string | null {
-  let agreed: string | null = null;
+  let agreed: HistoricalName | null = null;
 
   for (const snapshot of snapshots) {
-    const name = getHistoricalEquipmentDisplayName(snapshot);
+    const name = resolveHistoricalName(snapshot);
     if (name === null) continue;
     if (agreed === null) {
       agreed = name;
       continue;
     }
-    if (agreed !== name) return null;
+    if (agreed.recorded !== name.recorded) return null;
+    if (agreed.shown !== name.shown) agreed = { recorded: agreed.recorded, shown: agreed.recorded };
   }
 
-  return agreed;
+  return agreed === null ? null : agreed.shown;
 }

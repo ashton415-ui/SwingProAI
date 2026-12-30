@@ -274,7 +274,9 @@ describe("EQ5A analysis-family router — Analyze API source contract", () => {
       "const geminiKey = resolveGeminiKey()",
       "extractSwingMetrics(",
       // ENT-1D: the owner-bound Storage load replaced the inline sign + fetch.
-      "loadOwnedSwingVideo(",
+      // Full-swing media binding: the full-swing load is now the version-bound one (loadBoundSwingVideo); putting keeps
+      // loadOwnedSwingVideo in its own helper, outside this handler.
+      "loadBoundSwingVideo(",
       // ENT-1D S6: the provider call is the single-attempt transport.
       "generateContentOnce(",
     ]) {

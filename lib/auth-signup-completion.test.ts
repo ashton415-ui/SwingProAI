@@ -83,7 +83,13 @@ vi.mock("next/headers", () => ({
     set: (name: string) => { hooks.cookieWrites.push(`set:${name}`); },
     delete: (name: string) => { hooks.cookieWrites.push(`delete:${name}`); },
   }),
-  headers: () => new Headers(),
+  // A1 (AG-WEB-READY-03-R1-A1): the server client factory reads the request's raw Cookie header through headers() (the
+  // shared strict layout reader; cookies() is never consulted for the session), so the same planted jar is served here as
+  // the Cookie header a browser would send (values as stored, URL-encoded); cookies() stays the write recorder
+  headers: () => {
+    const jar = Object.entries(hooks.cookieValues);
+    return new Headers(jar.length === 0 ? {} : { cookie: jar.map(([name, value]) => `${name}=${value}`).join("; ") });
+  },
 }));
 // the real server client factory, unchanged; each client it builds is shown to the test (layers A and C), or a fake
 // client is returned instead (layer B)
@@ -632,9 +638,14 @@ describe("C. the page, through the real action and the installed SDK", () => {
     expect(String(links[0].props.className)).toMatch(/\bmin-h-11\b/);
     expect(String(links[0].props.className)).toMatch(/\bw-full\b/);
     expect(String(links[0].props.className)).toMatch(/focus-visible:outline-2/);
-    // no form, field, hidden value, alert or status region remains; no branch-specific attribute
-    expect(all(nodes, (e) => ["form", "input", "button"].includes(e.type as string))).toEqual([]);
-    expect(all(nodes, (e) => e.props.role === "alert" || e.props.role === "status")).toEqual([]);
+    // no signup field, hidden value or alert remains; no branch-specific attribute. AG-WEB-READY-10-P16: the one form left is the
+    // resend-confirmation form (components/ResendConfirmation.tsx): one empty email field, its button and its own empty progress region
+    expect(all(nodes, (e) => e.type === "form")).toHaveLength(1);
+    expect(all(nodes, (e) => e.type === "input").map((i) => [i.props.id, i.props.type, i.props.name, i.props.defaultValue ?? null, i.props.value ?? null]))
+      .toEqual([["resend-email", "email", "email", null, null]]);
+    expect(all(nodes, (e) => e.type === "button").map((b) => [b.props.type, textOf(b).trim().startsWith("Resend confirmation email")])).toEqual([["submit", true]]);
+    expect(all(nodes, (e) => e.props.role === "alert")).toEqual([]);
+    expect(all(nodes, (e) => e.props.role === "status").map((s) => [s.props.className, textOf(s)])).toEqual([["sr-only", ""]]);
     expect(html).not.toMatch(/type="hidden"|data-outcome|data-session|data-duplicate/);
     expect(html).not.toMatch(CLAIMS);
     expect(leaked(html)).toEqual([]);

@@ -1,3 +1,4 @@
+import NearbyServices from "@/components/dashboard/NearbyServices";
 import { createClient, getServerSession } from "@/utils/supabase/server";
 import ProgressHubLoadError from "@/components/dashboard/ProgressHubLoadError";
 import {
@@ -13,7 +14,27 @@ import { redirect } from "next/navigation";
 import Link from "next/link";
 import type { SwingAnalysis } from "@/types/database";
 import { getHistoricalEquipmentDisplayName } from "@/lib/equipment/historical-equipment-display-name";
+import { golferStatusLabel, readGolferJobStates } from "@/lib/analysis-attempt-precedence";
 import { Target, TrendingUp, Trophy, Calendar, ChevronRight, Zap, Filter, Activity } from "lucide-react";
+import type { CSSProperties } from "react";
+
+/** P21: the desktop table's sideways-scroll cue (the scroll-shadow technique). Two covers in the card's colour move with the
+ *  content (attachment local) over two green shadings that stay at the scroller's edges (attachment scroll): a shading shows
+ *  only at an edge with more of the table beyond it (at its edge the shading is about 3.4:1 against the card). All four are
+ *  backgrounds, so nothing is drawn over the rows' text. */
+const TABLE_SCROLL_CUES: CSSProperties = {
+  backgroundColor: "#1C1F18",
+  backgroundImage: [
+    "linear-gradient(to right, #1C1F18 40%, rgba(28, 31, 24, 0))",
+    "linear-gradient(to left, #1C1F18 40%, rgba(28, 31, 24, 0))",
+    "linear-gradient(to right, rgba(74, 222, 128, 0.5), rgba(74, 222, 128, 0))",
+    "linear-gradient(to left, rgba(74, 222, 128, 0.5), rgba(74, 222, 128, 0))",
+  ].join(", "),
+  backgroundPosition: "left center, right center, left center, right center",
+  backgroundSize: "48px 100%, 48px 100%, 20px 100%, 20px 100%",
+  backgroundRepeat: "no-repeat",
+  backgroundAttachment: "local, local, scroll, scroll",
+};
 
 /**
  * EQ5C-C — Progress Hub family safety.
@@ -111,6 +132,12 @@ export default async function DashboardPage() {
     );
   }
   const swings = recent.rows;
+  // AG-WEB-READY-10-P2. Golfer-facing attempt states for the listed swings, on the golfer's own session. A1: a swing
+  // whose state could not be read shows "Status unavailable" (a stored completed swing stays Complete), never the
+  // stored "pending" as "Not analyzed yet".
+  const jobStates = await readGolferJobStates(supabase, (swings ?? []).map((s) => s.id));
+  const jobLabel = (swing: SwingAnalysis): string =>
+    golferStatusLabel(swing.status ?? "pending", jobStates.get(String(swing.id))).label;
 
   const totalSwings = swings?.length ?? 0;
 
@@ -144,7 +171,7 @@ export default async function DashboardPage() {
             <Trophy className="w-24 h-24 text-golf-green" />
           </div>
           <p className="text-[9px] font-black text-golf-green uppercase tracking-widest mb-4 flex items-center gap-2">
-            <Trophy size={10} /> {PROGRESS_HUB_COUNT_LABEL}
+            <Trophy size={10} className="shrink-0" /> {PROGRESS_HUB_COUNT_LABEL}
           </p>
           <h4 className="text-5xl font-mono font-black italic tracking-tighter text-white">
             {totalSwings}
@@ -154,7 +181,7 @@ export default async function DashboardPage() {
 
         <div className="bg-golf-surface p-6 rounded-4xl border border-white/5">
           <p className="text-[9px] font-black text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-            <TrendingUp size={10} /> Avg Tempo Ratio
+            <TrendingUp size={10} className="shrink-0" /> Avg Tempo Ratio
           </p>
           <h4 className="text-5xl font-mono font-black italic tracking-tighter text-white">
             {avgTempo ?? "—"}
@@ -164,7 +191,7 @@ export default async function DashboardPage() {
 
         <div className="bg-golf-surface p-6 rounded-4xl border border-white/5">
           <p className="text-[9px] font-black text-gray-500 uppercase tracking-widest mb-4 flex items-center gap-2">
-            <Activity size={10} /> Avg Swing Score
+            <Activity size={10} className="shrink-0" /> Avg Swing Score
           </p>
           <h4 className="text-5xl font-mono font-black italic tracking-tighter text-white">
             {avgScore ?? "—"}
@@ -180,14 +207,21 @@ export default async function DashboardPage() {
         </div>
       </div>
 
+      <NearbyServices show="both" />
+
       {/* Telemetry Logs Table */}
       <div className="bg-golf-surface rounded-5xl border border-white/5 overflow-hidden shadow-2xl">
-        <div className="px-8 py-6 border-b border-white/5 flex items-center justify-between">
-          <h3 className="text-[10px] font-black italic tracking-widest text-white uppercase flex items-center gap-2">
-            <Zap size={12} className="text-golf-green" />
+        {/* Filter never shrinks (squeezed, its icon disappeared on phones). The heading takes the rest of the row, its words
+            wrapping beside Filter, and Filter moves to its own row only when even the heading's longest word no longer fits
+            beside it. Below 320px the row's padding narrows so that both still fit side by side at most widths, and Filter
+            reaches only 8px into it so its focus ring stays inside the card; below 256px the heading's decorative icon is
+            left out, so the row changes from two rows to one only once as the screen widens. */}
+        <div className="px-3 min-[320px]:px-8 py-6 border-b border-white/5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <h3 className="flex-1 text-[10px] font-black italic tracking-widest text-white uppercase flex items-center gap-2">
+            <Zap size={12} className="text-golf-green hidden min-[256px]:block shrink-0" />
             Recent Telemetry Logs
           </h3>
-          <button className="text-[9px] font-bold text-gray-600 hover:text-white transition-colors flex items-center gap-2 uppercase tracking-widest">
+          <button type="button" className="inline-flex items-center justify-center gap-2 min-h-11 min-w-11 shrink-0 px-3 -mr-2 min-[320px]:-mr-3 rounded-xl text-[9px] font-bold text-gray-600 hover:text-white transition-colors uppercase tracking-widest">
             <Filter size={12} />
             Filter
           </button>
@@ -199,7 +233,7 @@ export default async function DashboardPage() {
             <p>Telemetry Array Empty</p>
             <Link
               href="/analyze"
-              className="px-5 py-2.5 bg-golf-green text-golf-dark font-black uppercase tracking-widest rounded-xl text-[9px] hover:bg-[#22C55E] transition-all"
+              className="inline-flex items-center justify-center min-h-11 px-5 py-2.5 bg-golf-green text-golf-dark font-black uppercase tracking-widest rounded-xl text-[9px] hover:bg-[#22C55E] transition-all"
             >
               Upload First Swing
             </Link>
@@ -211,13 +245,22 @@ export default async function DashboardPage() {
           <ul className="md:hidden divide-y divide-white/5">
             {swings.map((swing) => (
               <li key={swing.id}>
+                {/* P21: keyboard focus draws a 2px ring inside the record (the card clips anything outside it), and the last
+                    record's lower corners follow the card's (its 40px radius less its 1px border), so that ring is drawn whole
+                    there too. When focus scrolls a record into view it stops clear of the fixed top bar and the phone tabs: the
+                    scroll margins are the shell's own bar sizes (the layout's --shell-header and --shell-nav, the values its
+                    <main> offsets use) plus the safe-area insets. On short phone screens (under 460px tall) the top bar scrolls
+                    away with the page instead of staying fixed (the header's own max-md:[@media(max-height:459px)] rule), so
+                    there only the top inset is kept clear. */}
                 <Link
                   href={`/swings/${swing.id}`}
-                  className="block px-5 py-4 hover:bg-white/5 transition-colors"
+                  className="block px-3 min-[256px]:px-5 py-4 hover:bg-white/5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green [li:last-child>&]:rounded-b-[39px] scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top))] max-md:[@media(max-height:459px)]:scroll-mt-[env(safe-area-inset-top)] scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom))]"
                 >
-                  <div className="flex items-start justify-between gap-3">
+                  {/* the status moves under the timestamp when the two do not fit side by side, so nothing overlaps; below
+                      320px it is left-aligned like the three stacked fields, from 320px it keeps to the right edge */}
+                  <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-3">
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Timestamp</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Timestamp</p>
                       <div className="flex items-center gap-2 min-w-0">
                         <Calendar size={12} className="text-gray-600 shrink-0" />
                         <span className="text-xs font-mono text-gray-400 break-words">
@@ -230,29 +273,29 @@ export default async function DashboardPage() {
                         {analysisFamilyLabel(swing.analysis_family)}
                       </span>
                     </div>
-                    <div className="shrink-0 text-right">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Status</p>
-                      <span className="inline-block px-3 py-1 bg-white/5 text-gray-600 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/5">
-                        {swing.status ?? "pending"}
+                    <div className="shrink-0 max-w-full text-left min-[320px]:text-right min-[320px]:ml-auto">
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Status</p>
+                      <span className="inline-block max-w-full px-1 min-[220px]:px-3 py-1 bg-white/5 text-gray-400 rounded-xl text-[9px] font-black uppercase text-center tracking-wide min-[220px]:tracking-widest break-words border border-white/5">
+                        {jobLabel(swing) ?? swing.status ?? "pending"}
                       </span>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3 mt-4">
+                  <div className="grid grid-cols-1 min-[320px]:grid-cols-3 gap-3 mt-4">
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Club</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Club</p>
                       <p className="text-sm font-bold text-gray-200 capitalize break-words">
                         {getHistoricalEquipmentDisplayName(swing.equipment_snapshot) ?? swing.swing_video?.club ?? "Unknown"}
                       </p>
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Score</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Score</p>
                       <div className={`inline-flex items-center justify-center px-3 py-1 rounded-lg bg-black/40 text-xs font-mono font-black border ${scoreBandClassName(swing)}`}>
                         {fullSwingScore(swing) !== null ? `${swing.score} pts` : "—"}
                       </div>
                     </div>
                     <div className="min-w-0">
-                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-600 mb-1.5">Tempo</p>
+                      <p className="text-[9px] font-black uppercase tracking-widest text-gray-400 mb-1.5">Tempo</p>
                       <p className="text-xs font-mono font-black text-white">
                         {swing.analysis_family === "putting" ? "—" : swing.tempo_ratio?.toFixed(1) ?? "—"}
                       </p>
@@ -263,11 +306,15 @@ export default async function DashboardPage() {
             ))}
           </ul>
 
-          {/* Tablet/desktop (md+): the full semantic table, unchanged. */}
-          <div className="hidden md:block overflow-x-auto w-full">
+          {/* Tablet/desktop (md+): the full semantic table. P21: where the card is narrower than the table it scrolls sideways
+              inside the card; the scroller is a named region that takes keyboard focus (the arrow keys then scroll it), and a
+              shading at an edge shows while more of the table lies beyond that edge. It is positioned so that the links'
+              visually hidden (absolutely positioned) names stay inside it instead of widening the page. */}
+          <div className="hidden md:block relative overflow-x-auto w-full rounded-b-[39px] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green"
+            role="region" aria-label="Recent telemetry logs table" tabIndex={0} style={TABLE_SCROLL_CUES}>
             <table className="w-full text-left min-w-[800px]">
               <thead>
-                <tr className="bg-black/20 text-gray-600 text-[9px] uppercase tracking-[0.3em] font-black">
+                <tr className="bg-black/20 text-gray-400 text-[9px] uppercase tracking-[0.3em] font-black">
                   <th className="px-8 py-4">Timestamp</th>
                   <th className="px-8 py-4">Club</th>
                   <th className="px-8 py-4">Score</th>
@@ -281,8 +328,8 @@ export default async function DashboardPage() {
                   <tr key={swing.id} className="group hover:bg-white/5 transition-colors">
                     <td className="px-8 py-5">
                       <div className="flex items-center gap-2">
-                        <Calendar size={12} className="text-gray-600" />
-                        <span className="text-xs font-mono text-gray-400">
+                        <Calendar size={12} className="text-gray-600 shrink-0" />
+                        <span className="text-xs font-mono text-gray-400" id={`swing-${swing.id}-date`}>
                           {new Date(swing.created_at).toLocaleDateString("en-US", {
                             month: "short", day: "numeric", year: "numeric",
                           })}
@@ -293,12 +340,12 @@ export default async function DashboardPage() {
                       </span>
                     </td>
                     <td className="px-8 py-5">
-                      <span className="text-sm font-bold text-gray-200 capitalize">
+                      <span className="text-sm font-bold text-gray-200 capitalize" id={`swing-${swing.id}-club`}>
                         {getHistoricalEquipmentDisplayName(swing.equipment_snapshot) ?? swing.swing_video?.club ?? "Unknown"}
                       </span>
                     </td>
                     <td className="px-8 py-5">
-                      <div className={`inline-flex items-center justify-center px-3 py-1 rounded-lg bg-black/40 text-xs font-mono font-black border ${scoreBandClassName(swing)}`}>
+                      <div className={`inline-flex items-center justify-center px-3 py-1 rounded-lg bg-black/40 text-xs font-mono font-black border ${scoreBandClassName(swing)}`} id={`swing-${swing.id}-score`}>
                         {fullSwingScore(swing) !== null ? `${swing.score} pts` : "—"}
                       </div>
                     </td>
@@ -308,16 +355,20 @@ export default async function DashboardPage() {
                       </span>
                     </td>
                     <td className="px-8 py-5">
-                      <span className="px-3 py-1 bg-white/5 text-gray-600 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/5">
-                        {swing.status ?? "pending"}
+                      <span className="inline-block whitespace-nowrap px-3 py-1 bg-white/5 text-gray-400 rounded-full text-[9px] font-black uppercase tracking-widest border border-white/5" id={`swing-${swing.id}-status`}>
+                        {jobLabel(swing) ?? swing.status ?? "pending"}
                       </span>
                     </td>
                     <td className="px-8 py-5 text-right">
+                      {/* P21: a 44px target (its negative margin keeps the row's height) named for its own record: "Open swing
+                          record" and the row's own date, club, score and status, read from the cells the row shows */}
                       <Link
                         href={`/swings/${swing.id}`}
-                        className="p-1 text-gray-700 group-hover:text-golf-green transition-all inline-block"
+                        aria-labelledby={`swing-${swing.id}-open swing-${swing.id}-date swing-${swing.id}-club swing-${swing.id}-score swing-${swing.id}-status`}
+                        className="-m-2.5 inline-flex items-center justify-center min-h-11 min-w-11 rounded-xl text-gray-400 group-hover:text-golf-green transition-all focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-golf-green"
                       >
-                        <ChevronRight size={16} />
+                        <span id={`swing-${swing.id}-open`} className="sr-only">Open swing record</span>
+                        <ChevronRight size={16} aria-hidden="true" />
                       </Link>
                     </td>
                   </tr>
@@ -340,7 +391,10 @@ function ProgressHubHeader() {
   return (
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 mb-10">
         <div>
-          <h1 id="progress-hub-heading" tabIndex={-1} className="text-4xl md:text-5xl font-black italic tracking-tighter text-white uppercase focus:outline-none">
+          {/* 2.25rem, reduced on screens too narrow for "Progress" at that size (under 281px, such as 200% zoom), so the
+              widest word and its italic edge stay inside the page margins; the two words wrap onto separate lines. 4.0625rem
+              is the page's side padding (3rem) plus a classic desktop scrollbar's width, which 100vw includes. */}
+          <h1 id="progress-hub-heading" tabIndex={-1} className="text-[length:clamp(1.125rem,calc((100vw-4.0625rem)/6),2.25rem)] leading-[1.1] md:text-5xl font-black italic tracking-tighter text-white uppercase focus:outline-none">
             Progress Hub
           </h1>
           <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-gray-500 mt-1">
@@ -349,7 +403,7 @@ function ProgressHubHeader() {
         </div>
         <Link
           href="/analyze"
-          className="px-6 py-3 bg-golf-green text-golf-dark rounded-2xl font-black flex items-center gap-2 hover:bg-[#22C55E] transition-all shadow-[0_0_20px_rgba(74,222,128,0.15)] text-[10px] uppercase tracking-widest"
+          className="min-h-11 px-3 min-[256px]:px-6 py-3 bg-golf-green text-golf-dark rounded-2xl font-black flex items-center justify-center gap-2 [&>svg]:shrink-0 hover:bg-[#22C55E] transition-all shadow-[0_0_20px_rgba(74,222,128,0.15)] text-[10px] uppercase tracking-widest"
         >
           <Target size={14} />
           Analyze Swing

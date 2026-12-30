@@ -622,6 +622,60 @@ describe("GET /api/v1/bag", () => {
     expect(payload.data.clubs[0].clubDesignation).toBe("7I");
   });
 
+  it("37c. shows the manufacturer once when the model already leads with it, and publishes every stored field unchanged (P26)", async () => {
+    const catalogClub = bagRow({ brand: "Callaway", model: "Callaway Quantum Max Irons", loft_deg: null, is_primary: true });
+    const typedClub = bagRow({ id: "cccccccc-0000-4000-8000-00000000000c", brand: "Callaway", model: "Quantum Max Irons" });
+    const customClub = bagRow({
+      id: "dddddddd-0000-4000-8000-00000000000d",
+      brand: null,
+      model: null,
+      custom_club: true,
+      custom_brand: "Acme",
+      custom_model: "Acme One",
+    });
+    const { payload } = await bagPayload([catalogClub, typedClub, customClub]);
+
+    const shared = { clubType: "Iron", clubDesignation: "7I", shaftFlex: "Stiff", shaftWeight: 105, createdAt: "2026-06-02T00:22:28.278Z" };
+    expect(payload.data.clubs).toEqual([
+      {
+        ...shared,
+        id: "bbbbbbbb-0000-4000-8000-00000000000b",
+        displayName: "7I · Callaway Quantum Max Irons",
+        brand: "Callaway",
+        model: "Callaway Quantum Max Irons",
+        customClub: false,
+        customBrand: null,
+        customModel: null,
+        loftDeg: null,
+        isPrimary: true,
+      },
+      {
+        ...shared,
+        id: "cccccccc-0000-4000-8000-00000000000c",
+        displayName: "7I · Callaway Quantum Max Irons",
+        brand: "Callaway",
+        model: "Quantum Max Irons",
+        customClub: false,
+        customBrand: null,
+        customModel: null,
+        loftDeg: 30.5,
+        isPrimary: false,
+      },
+      {
+        ...shared,
+        id: "dddddddd-0000-4000-8000-00000000000d",
+        displayName: "7I · Acme Acme One",
+        brand: null,
+        model: null,
+        customClub: true,
+        customBrand: "Acme",
+        customModel: "Acme One",
+        loftDeg: 30.5,
+        isPrimary: false,
+      },
+    ]);
+  });
+
   it("38. preserves nulls on standard and custom fields", async () => {
     const { payload } = await bagPayload([
       bagRow({
@@ -732,7 +786,12 @@ const DTO_MODULE = "lib/api/v1-equipment-dto.ts";
 
 describe("equipment slice source contract", () => {
   const FROZEN: Array<[string, string]> = [
-    ["utils/supabase/server.ts", "43e341460fa254d92bcd041774c6b085ab99931c9dc4cf631d6959d9c921fe74"],
+    // AG-WEB-READY-03-R1 + A1 (reviewed, retargeted): only the cookie path changed — the raw Cookie header with the
+    // shared strict layout reader, and the binding cookie. The Bearer ingress is pinned separately below to the bytes of
+    // the previously frozen verifier (43e341460fa254d92bcd041774c6b085ab99931c9dc4cf631d6959d9c921fe74).
+    // AG-WEB-READY-03-R1-A4 review (reviewed, retargeted): the outage classification reads Auth's own 5xx and a 429 as an
+    // outage (verification_unavailable), never as a refused credential; nothing else in the file changed.
+    ["utils/supabase/server.ts", "e75f81bf7faefbabfd949283d3ad559c990ddf6ac30b7292400e6210a39897c7"],
     // Analysis request authority closure: five analysis-request error codes added.
     // ENT-1C: ANALYSIS_NOT_FOUND added for GET /api/v1/analyses/{id}.
     ["lib/api/v1-response.ts", "dc54ca354d79f306c9a77bef717c7726234631050f637260453176035d9b6028"],
@@ -741,14 +800,45 @@ describe("equipment slice source contract", () => {
     ["lib/api/me-dto.ts", "b643a03f289feea8bb7639b840bd52b60c6a4d81020c243e846d37bb70faa48e"],
     ["app/api/v1/me/route.ts", "73d1a8a0195eae4978bd32ac73665c5c2992682f24281bca91c765c5b7cb5415"],
     // ENT-1C: /me paid-capability expectations follow subscription status.
-    ["lib/api-v1-foundation.test.ts", "8ba4332e5be229ae792a9dcea0462380a5993c300311babfac8213288bd0f547"],
+    // A1 (AG-WEB-READY-03-R1-A1): the foundation suite's server.ts receipt retargeted and its Bearer-ingress pin added.
+    // A4 review: the foundation suite's server.ts receipt and Bearer-region pin retargeted to the corrected outage classification.
+    ["lib/api-v1-foundation.test.ts", "8379a48d0b48365378421d5adf4c8747905ea4d912ad9588b5fa4abf97c33987"],
     ["app/api/v1/swing-data/route.ts", "fc6b3a5c6d2834d8c3ac58666e6f00159b29ab4eb0454d8d87e521bcf5daa135"],
     ["lib/equipment/catalog.ts", "88303c5b51838bd16562246a3ee27379b4e39feacddf0e9ab8c102cb63195a7e"],
-    ["lib/equipment/club-display-name.ts", "6533d152a8bc8919e832f97669f35cab3a6f0249ffd5e538dc90be35bd9443d1"],
+    // AG-WEB-READY-10-P26 (reviewed, retargeted): a non-custom model that already begins with its saved brand is shown alone;
+    // the custom branch, the designation prefix and the separator are unchanged.
+    ["lib/equipment/club-display-name.ts", "d7c5a5c217f7be4fc82dbcafb16ab2fa1d7f503ae2743162c68018df95a9c990"],
   ];
 
   it.each(FROZEN)("51-58. %s remains byte-identical", (relativePath, expected) => {
     expect(sha256Of(relativePath)).toBe(expected);
+  });
+
+  // A1 (AG-WEB-READY-03-R1-A1): the whole-file receipt of utils/supabase/server.ts above was retargeted after review.
+  // The native Bearer ingress this suite depends on — the supabase-js import, the project URL and anon key helpers, client
+  // construction, outage classification, token verification, Authorization parsing and route ingress (widened after
+  // review) — must still be exactly the previously frozen verifier's bytes.
+  // A4 review (security finding 1): the outage classification now also reads Auth's own 5xx and a 429 as an outage
+  // (verification_unavailable), never as a refused credential; every other byte of the ingress region is unchanged.
+  it("the Bearer ingress of utils/supabase/server.ts is byte-identical to the previously frozen verifier (A1)", () => {
+    const text = readFileSync(path.join(repoRoot, "utils/supabase/server.ts"), "utf8").replace(/\r\n/g, "\n");
+    const importLine = 'import { createClient as createSupabaseClient } from "@supabase/supabase-js";';
+    expect(text.startsWith(`${importLine}\n`)).toBe(true);
+    const region = [importLine, ...[
+      "function supabaseUrl(",
+      "function supabaseAnonKey(",
+      "function clientForToken(",
+      "function isVerificationInfrastructureFailure(",
+      "async function verifyAccessToken(",
+      "function parseAuthorizationHeader(",
+      "export async function resolveRouteAuth(",
+    ].map((signature) => {
+      const start = text.indexOf(signature);
+      const end = text.indexOf("\n}\n", start);
+      expect([start >= 0, end > start, text.indexOf(signature, start + 1)]).toEqual([true, true, -1]);
+      return text.slice(start, end + 3);
+    })].join("\n");
+    expect(createHash("sha256").update(region).digest("hex")).toBe("2aefc9b2952b1dcc829087be5b6b07696a1b3f4ee19a62711d84d157fadcc3dd");
   });
 
   it("59. neither route imports or reuses the legacy golf-bag surface", () => {

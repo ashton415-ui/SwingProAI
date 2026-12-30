@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, Briefcase, ClipboardCheck, Flag, LayoutDashboard, Target, Zap } from "lucide-react";
 import SplashScreen from "@/components/SplashScreen";
+import AuthLinkNotice from "@/components/AuthLinkNotice";
 
 export const metadata: Metadata = {
   description:
@@ -95,6 +96,8 @@ export default function HomePage() {
       </header>
 
       <main className="relative z-10">
+        {/* Where Auth's e-mail link lands: removes its answer from the address and says what happened (client only) */}
+        <AuthLinkNotice />
         {/* Hero */}
         <section aria-labelledby="landing-heading" className="min-h-[85vh] flex items-center justify-center py-16 sm:py-20 px-4 sm:px-6 text-center">
           <div className="max-w-4xl mx-auto min-w-0">

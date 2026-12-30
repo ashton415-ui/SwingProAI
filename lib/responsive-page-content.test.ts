@@ -15,8 +15,9 @@ function readSource(relativePath: string): string {
 // Independently transcribed — not read from any page file or shared
 // constant — so a regression in the actual pages is caught here rather
 // than only self-confirmed against its own source.
+// AG-WEB-READY-10-P13: /coach/golfers no longer renders a table (its roster is a wrapping list, asserted separately below), so
+// it left this table set.
 const TABLE_PAGES: { route: string; file: string; minWidth: string; hasEmptyState: boolean; emptyStateText: string }[] = [
-  { route: "/coach/golfers", file: "app/(dashboard)/coach/golfers/page.tsx", minWidth: "min-w-[640px]", hasEmptyState: true, emptyStateText: "No active golfers yet" },
   { route: "/admin/users", file: "app/(dashboard)/admin/users/page.tsx", minWidth: "min-w-[760px]", hasEmptyState: false, emptyStateText: "" },
   { route: "/admin/coaches", file: "app/(dashboard)/admin/coaches/page.tsx", minWidth: "min-w-[680px]", hasEmptyState: true, emptyStateText: "No coaches yet" },
   { route: "/admin/swings", file: "app/(dashboard)/admin/swings/page.tsx", minWidth: "min-w-[760px]", hasEmptyState: true, emptyStateText: "No videos yet" },
@@ -146,6 +147,32 @@ describe("responsive page content — table scroll wrappers", () => {
   });
 });
 
+// AG-WEB-READY-10-P13: the coach roster is a list whose rows wrap at phone widths (no wide table to scroll), with a 44px
+// "New lesson" action and honest empty and unreadable states.
+describe("responsive page content — coach roster list", () => {
+  const file = "app/(dashboard)/coach/golfers/page.tsx";
+  it("renders no table and no fixed minimum width", () => {
+    const source = readSource(file);
+    expect(source).not.toContain("<table");
+    expect(source).not.toMatch(/min-w-\[\d+px\]/);
+    expect(source).not.toContain("overflow-x-hidden");
+    expect(source).not.toContain("w-screen");
+  });
+  it("lists golfers in a labelled list whose rows wrap", () => {
+    const source = readSource(file);
+    expect(source).toContain('<ul aria-label="Golfers"');
+    expect(source).toMatch(/<li key=\{e\.golferId\} className="flex flex-wrap /);
+  });
+  it("gives the row action a 44px minimum target", () => {
+    expect(readSource(file)).toMatch(/const ACTION =\s*"inline-flex[^"]*min-h-11 min-w-11/);
+  });
+  it("keeps an empty state and a separate unreadable state", () => {
+    const source = readSource(file);
+    expect(source).toContain("ROSTER_COPY.emptyRoster");
+    expect(source).toContain("ROSTER_COPY.rosterUnreadable");
+  });
+});
+
 // ============================================================================
 // VirtualBag — touch-accessible row actions (RW2-S2)
 // ============================================================================
@@ -219,13 +246,17 @@ describe("VirtualBag — touch-accessible row actions", () => {
     expect(actionContainerClass, `${VIRTUAL_BAG_FILE}: action container class unexpectedly empty`).toBeTruthy();
   });
 
-  it("the action container contains flex, items-center, gap-1, shrink-0, and ml-1", () => {
+  // AG-WEB-READY-10-P21: below lg (where the row wraps into a compact card) the actions may narrow to the row's width and wrap
+  // onto two lines inside it, keeping each 44px button whole (at 160/195px the last button had been pushed past the card's
+  // clipping edge); from lg, where the row is one line, they never shrink, as before
+  it("the action container contains flex, flex-wrap, items-center, gap-1, ml-1, and shrinks only below lg", () => {
     const clubRow = isolateClubRowSource(readSource(VIRTUAL_BAG_FILE));
     const actionContainerClass = findActionContainerClassName(clubRow);
     const tokens = actionContainerClass.split(/\s+/).filter(Boolean);
-    for (const required of ["flex", "items-center", "gap-1", "shrink-0", "ml-1"]) {
+    for (const required of ["flex", "flex-wrap", "items-center", "justify-end", "gap-1", "lg:shrink-0", "ml-1"]) {
       expect(tokens, `${VIRTUAL_BAG_FILE}: action container missing "${required}" — found "${actionContainerClass}"`).toContain(required);
     }
+    expect(tokens, `${VIRTUAL_BAG_FILE}: a bare shrink-0 would keep the actions on one line past the card below lg`).not.toContain("shrink-0");
   });
 
   it("the action container does not contain opacity-0, invisible, hidden, pointer-events-none, or absolute", () => {
@@ -371,10 +402,14 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
     expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "flex-col"`).toContain("flex-col");
   });
 
-  it("root uses the desktop row split only at lg", () => {
+  // AG-WEB-READY-10-P24: the two-column Analyze layout (row split, full-height clip, 600px workspace) starts at xl (1280px),
+  // not at the shell's lg sidebar breakpoint: between 1024 and 1279px the deck beside a 600px workspace was too narrow for the
+  // club selector and the launch monitor panel. An earlier (lg or md) activation is rejected.
+  it("root uses the desktop row split only at xl", () => {
     const { root } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     const tokens = root.split(/\s+/).filter(Boolean);
-    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "lg:flex-row"`).toContain("lg:flex-row");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:flex-row"`).toContain("xl:flex-row");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:flex-row" (two columns before xl)`).not.toContain("lg:flex-row");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "md:flex-row"`).not.toContain("md:flex-row");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "flex-row"`).not.toContain("flex-row");
   });
@@ -383,24 +418,30 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
     const source = readSource(ANALYZE_PAGE_FILE);
     const { root } = getAnalyzePageLayoutClasses(source);
     const tokens = root.split(/\s+/).filter(Boolean);
-    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "lg:h-screen"`).toContain("lg:h-screen");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:h-screen"`).toContain("xl:h-screen");
+    // P25: 100vh is only the fallback; the height that counts is what Safari shows with its bars on screen, less the safe area
+    expect(tokens.filter((x) => /^xl:(h|pb)-/.test(x))).toEqual(["xl:h-screen", "xl:h-svh", "xl:pb-[env(safe-area-inset-bottom)]"]);
+    expect(tokens.filter((x) => /(^|:)(min-|max-)?h-/.test(x) && !x.startsWith("xl:"))).toEqual([]);
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:h-screen" (full height before xl)`).not.toContain("lg:h-screen");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "h-screen"`).not.toContain("h-screen");
     expect(root, `${ANALYZE_PAGE_FILE}: root unexpectedly still contains "h-[calc(100vh-0px)]"`).not.toContain("h-[calc(100vh-0px)]");
     expect(source, `${ANALYZE_PAGE_FILE}: source unexpectedly still contains "h-[calc(100vh-0px)]" anywhere`).not.toContain("h-[calc(100vh-0px)]");
   });
 
-  it("root clips overflow only at desktop, without rejecting legitimate nested overflow-hidden usages", () => {
+  it("root clips overflow only at desktop (xl), without rejecting legitimate nested overflow-hidden usages", () => {
     const { root } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     const tokens = root.split(/\s+/).filter(Boolean);
-    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "lg:overflow-hidden"`).toContain("lg:overflow-hidden");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root missing "xl:overflow-hidden"`).toContain("xl:overflow-hidden");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains "lg:overflow-hidden" (clipping before xl)`).not.toContain("lg:overflow-hidden");
     expect(tokens, `${ANALYZE_PAGE_FILE}: root unexpectedly contains an unprefixed "overflow-hidden"`).not.toContain("overflow-hidden");
   });
 
-  it("left video workspace follows the shell's lg breakpoint for its fixed width", () => {
+  it("left video workspace takes its fixed width only at the xl two-column breakpoint", () => {
     const { left } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     const tokens = left.split(/\s+/).filter(Boolean);
     expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace missing "w-full"`).toContain("w-full");
-    expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace missing exact "lg:w-[600px]"`).toContain("lg:w-[600px]");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace missing exact "xl:w-[600px]"`).toContain("xl:w-[600px]");
+    expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace unexpectedly contains "lg:w-[600px]" (fixed width before xl)`).not.toContain("lg:w-[600px]");
     expect(tokens, `${ANALYZE_PAGE_FILE}: left workspace unexpectedly contains "md:w-[600px]"`).not.toContain("md:w-[600px]");
   });
 
@@ -415,6 +456,143 @@ describe("AnalyzePage — responsive height and breakpoint repair", () => {
   it("right results deck remains unchanged", () => {
     const { right } = getAnalyzePageLayoutClasses(readSource(ANALYZE_PAGE_FILE));
     expect(right, `${ANALYZE_PAGE_FILE}: right results-deck class changed unexpectedly`).toBe("flex-1 bg-[#12140F] overflow-y-auto");
+  });
+});
+
+// AG-WEB-READY-10-P24: the launch data controls on the eligible launch monitor panel (layout only). The remove control is a named
+// 44px target with a visible focus outline; keyboard focus brings either control clear of the fixed top bar and the phone tabs; the
+// hidden file input keeps sr-only and its label places it across the label's full height; the attach label's icon keeps its size and
+// its text wraps (below the icon on the narrowest screens) instead of running past the label's border; the attached file's full name
+// wraps instead of being cut off; both panel headings wrap so the remove control and the Birdie+ badge stay inside the card. The
+// panel's gating, file types and handlers are unchanged.
+function isolateLaunchMonitorPanelSource(source: string): { eligible: string; locked: string } {
+  const start = source.indexOf("── Launch Monitor Panel ──");
+  expect(start, `${ANALYZE_PAGE_FILE}: could not locate the launch monitor panel marker`).toBeGreaterThanOrEqual(0);
+  const lockedIdx = source.indexOf("/* Par locked preview */", start);
+  expect(lockedIdx, `${ANALYZE_PAGE_FILE}: could not locate the locked preview after the launch monitor panel marker`).toBeGreaterThan(start);
+  const end = source.indexOf("</Link>", lockedIdx);
+  expect(end, `${ANALYZE_PAGE_FILE}: could not locate the locked preview's upgrade link`).toBeGreaterThan(lockedIdx);
+  return { eligible: source.slice(start, lockedIdx), locked: source.slice(lockedIdx, end) };
+}
+
+/** the class tokens of the first element whose opening tag starts with `tag` after `from` in the panel (`from` must be unique) */
+function launchPanelClassTokens(panel: string, from: string, tag: string, what: string): string[] {
+  const at = panel.indexOf(from);
+  expect(at, `${ANALYZE_PAGE_FILE}: could not locate ${what} ("${from}") in the launch monitor panel`).toBeGreaterThanOrEqual(0);
+  expect(panel.indexOf(from, at + from.length), `${ANALYZE_PAGE_FILE}: "${from}" is not unique in the launch monitor panel`).toBe(-1);
+  const open = panel.indexOf(tag, at);
+  expect(open, `${ANALYZE_PAGE_FILE}: could not locate ${what}'s ${tag} after "${from}"`).toBeGreaterThanOrEqual(at);
+  const cls = panel.indexOf('className="', open);
+  expect(cls, `${ANALYZE_PAGE_FILE}: ${what} has no className`).toBeGreaterThan(open);
+  expect(panel.slice(open + 1, cls).includes("<"), `${ANALYZE_PAGE_FILE}: ${what}'s className is not on its own element`).toBe(false);
+  const value = panel.slice(cls + 'className="'.length, panel.indexOf('"', cls + 'className="'.length));
+  return value.split(/\s+/).filter(Boolean);
+}
+
+describe("AnalyzePage — AG-WEB-READY-10-P24 launch data controls (layout only)", () => {
+  const REMOVE = "<button onClick={() => setLmFile(null)}";
+
+  it("the remove control is a named 44px target with a visible focus outline", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the remove control lost its accessible name`).toContain(`${REMOVE} aria-label="Remove launch data file"`);
+    const tokens = launchPanelClassTokens(eligible, REMOVE, "<button", "the remove control");
+    for (const required of ["min-w-11", "min-h-11", "shrink-0", "focus-visible:outline", "focus-visible:outline-2", "focus-visible:-outline-offset-2", "focus-visible:outline-golf-green"]) {
+      expect(tokens, `${ANALYZE_PAGE_FILE}: the remove control is missing "${required}"`).toContain(required);
+    }
+  });
+
+  it("keyboard focus brings either launch data control clear of the fixed top bar and the phone tabs", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    // each margin is the shell's bar height plus the safe-area inset plus a quarter rem of room (the short-phone, md and lg
+    // variants follow the shell's own), so pixel rounding never leaves the control's edge or its focus outline under a bar
+    const remove = launchPanelClassTokens(eligible, REMOVE, "<button", "the remove control");
+    for (const required of [
+      "scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top)+0.25rem)]",
+      "max-md:[@media(max-height:459px)]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "lg:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom)+0.25rem)]",
+      "md:scroll-mb-[calc(env(safe-area-inset-bottom)+0.25rem)]",
+    ]) {
+      expect(remove, `${ANALYZE_PAGE_FILE}: the remove control's scroll margin "${required}" is missing`).toContain(required);
+    }
+    for (const forbidden of ["scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top))]", "scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom))]"]) {
+      expect(remove, `${ANALYZE_PAGE_FILE}: the remove control's scroll margin "${forbidden}" has no room`).not.toContain(forbidden);
+    }
+    const attach = launchPanelClassTokens(eligible, "<label", "<label", "the attach label");
+    for (const required of [
+      "[&>input]:scroll-mt-[calc(var(--shell-header)+env(safe-area-inset-top)+0.25rem)]",
+      "max-md:[@media(max-height:459px)]:[&>input]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "lg:[&>input]:scroll-mt-[calc(env(safe-area-inset-top)+0.25rem)]",
+      "[&>input]:scroll-mb-[calc(var(--shell-nav)+env(safe-area-inset-bottom)+0.25rem)]",
+      "md:[&>input]:scroll-mb-[calc(env(safe-area-inset-bottom)+0.25rem)]",
+    ]) {
+      expect(attach, `${ANALYZE_PAGE_FILE}: the hidden input's scroll margin "${required}" is missing`).toContain(required);
+    }
+  });
+
+  it("the attach label is a 44px target and its hidden input keeps sr-only across the label's full height", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    const attach = launchPanelClassTokens(eligible, "<label", "<label", "the attach label");
+    for (const required of ["relative", "min-h-11", "focus-within:ring-2", "[&>input]:top-0", "[&>input]:h-full"]) {
+      expect(attach, `${ANALYZE_PAGE_FILE}: the attach label is missing "${required}"`).toContain(required);
+    }
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the launch data input changed (type, accepted files, sr-only class or Enter handling)`)
+      .toContain('<input type="file" accept=".csv,.json" className="sr-only" onKeyDown={openFileChooserOnEnter}');
+  });
+
+  it("the attach label's icon keeps its size and its text wraps instead of running past the label's border", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(launchPanelClassTokens(eligible, "<label", "<label", "the attach label"), `${ANALYZE_PAGE_FILE}: the attach label no longer wraps`).toContain("flex-wrap");
+    expect(launchPanelClassTokens(eligible, "<Upload size={14}", "<Upload", "the attach icon"), `${ANALYZE_PAGE_FILE}: the attach icon may shrink again`).toContain("shrink-0");
+    const text = launchPanelClassTokens(eligible, "<Upload size={14}", "<span", "the attach text");
+    for (const required of ["min-w-0", "flex-1", "basis-[4.5rem]", "[overflow-wrap:anywhere]"]) {
+      expect(text, `${ANALYZE_PAGE_FILE}: the attach text is missing "${required}"`).toContain(required);
+    }
+    for (const forbidden of ["truncate", "whitespace-nowrap"]) {
+      expect(text, `${ANALYZE_PAGE_FILE}: the attach text unexpectedly contains "${forbidden}"`).not.toContain(forbidden);
+    }
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the attach text's wording changed`).toMatch(/<span className="[^"]*">\s*Attach launch data \(optional\)\s*<\/span>/);
+  });
+
+  it("the attached file's full name wraps instead of being cut off", () => {
+    const { eligible } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(launchPanelClassTokens(eligible, "{lmFile ? (", "<div", "the attached file row"), `${ANALYZE_PAGE_FILE}: the attached file row no longer wraps`).toContain("flex-wrap");
+    const name = launchPanelClassTokens(eligible, "<FileUp size={14}", "<p", "the attached file name");
+    for (const required of ["min-w-0", "flex-1", "basis-24", "[overflow-wrap:anywhere]"]) {
+      expect(name, `${ANALYZE_PAGE_FILE}: the attached file name is missing "${required}"`).toContain(required);
+    }
+    expect(name, `${ANALYZE_PAGE_FILE}: the attached file name is cut off again`).not.toContain("truncate");
+    expect(launchPanelClassTokens(eligible, "{lmFile.name}</p>", "<span", "the attached file size"), `${ANALYZE_PAGE_FILE}: the attached file size may shrink`).toContain("shrink-0");
+  });
+
+  it("the panel headings wrap so the remove control and the Birdie+ badge stay inside the card", () => {
+    const { eligible, locked } = isolateLaunchMonitorPanelSource(readSource(ANALYZE_PAGE_FILE));
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the eligible heading row no longer wraps`).toContain('<div className="flex flex-wrap items-center gap-3 mb-3">');
+    const heading = launchPanelClassTokens(eligible, "<BarChart2 size={16}", "<div", "the eligible heading");
+    for (const required of ["min-w-0", "flex-1", "basis-24"]) {
+      expect(heading, `${ANALYZE_PAGE_FILE}: the eligible heading is missing "${required}"`).toContain(required);
+    }
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked heading row no longer wraps`).toContain('<div className="flex flex-wrap items-center gap-2 mb-3">');
+    const lockedHeading = launchPanelClassTokens(locked, "<Lock size={14}", "<p", "the locked heading");
+    for (const required of ["min-w-0", "flex-1", "basis-24"]) {
+      expect(lockedHeading, `${ANALYZE_PAGE_FILE}: the locked heading is missing "${required}"`).toContain(required);
+    }
+    const badge = launchPanelClassTokens(locked, "Launch Monitor Upload — Locked", "<span", "the Birdie+ badge");
+    for (const forbidden of ["hidden", "truncate", "whitespace-nowrap", "overflow-hidden"]) {
+      expect(badge, `${ANALYZE_PAGE_FILE}: the Birdie+ badge unexpectedly contains "${forbidden}"`).not.toContain(forbidden);
+    }
+  });
+
+  it("the panel's gating, file types and handlers are unchanged", () => {
+    const source = readSource(ANALYZE_PAGE_FILE);
+    const { eligible, locked } = isolateLaunchMonitorPanelSource(source);
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the panel is no longer hidden while capturing a putt`).toContain("{!isPuttingCapture && (");
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the launch monitor entitlement check changed`).toContain("{canUseLaunchMonitor(userTier) ? (");
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the attach handler changed`).toContain("onChange={(e) => { const f = e.target.files?.[0]; if (f) setLmFile(f); }}");
+    expect(eligible, `${ANALYZE_PAGE_FILE}: the remove handler changed`).toContain("onClick={() => setLmFile(null)}");
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked heading changed`).toContain("Launch Monitor Upload — Locked");
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked Birdie+ badge is missing`).toMatch(/<span className="[^"]*">\s*Birdie\+\s*<\/span>/);
+    expect(locked, `${ANALYZE_PAGE_FILE}: the locked panel's upgrade link changed`).toContain('<Link href="/upgrade"');
   });
 });
 
@@ -751,7 +929,7 @@ describe("VirtualBag — ClubRow action button minimum touch targets", () => {
     const tokens = cls.split(/\s+/).filter(Boolean);
     for (const required of [
       "inline-flex", "min-h-11", "min-w-11", "items-center", "justify-center",
-      "p-1.5", "text-slate-600", "hover:text-red-400", "transition-colors",
+      "p-1.5", "text-slate-400", "hover:text-red-400", "transition-colors",
       "rounded-lg", "hover:bg-red-400/10",
     ]) {
       expect(tokens, `${VIRTUAL_BAG_FILE}: Remove button missing "${required}" — found "${cls}"`).toContain(required);
@@ -798,7 +976,8 @@ describe("VirtualBag — ClubRow action button minimum touch targets", () => {
     const clubRow = isolateClubRowSource(readSource(VIRTUAL_BAG_FILE));
     const wrapperClass = findActionContainerClassName(clubRow);
     const tokens = wrapperClass.split(/\s+/).filter(Boolean);
-    for (const required of ["flex", "items-center", "gap-1", "shrink-0", "ml-1"]) {
+    // AG-WEB-READY-10-P21: shrink-0 applies from lg only (below lg the actions wrap inside the row; see above)
+    for (const required of ["flex", "flex-wrap", "items-center", "gap-1", "lg:shrink-0", "ml-1"]) {
       expect(tokens, `${VIRTUAL_BAG_FILE}: action wrapper missing "${required}" — found "${wrapperClass}"`).toContain(required);
     }
     for (const forbidden of ["min-h-11", "min-w-11"]) {
@@ -1074,19 +1253,19 @@ describe("AnalyzePage — submission ordering is unchanged", () => {
     const block = isolateStartAnalysisSource(readSource(ANALYZE_PAGE_FILE));
 
     const blobIdx = block.indexOf("await getTrimmedBlob()");
-    const uploadIdx = block.indexOf(".upload(");
-    const videosIdx = block.indexOf('.from("swing_videos")');
+    const uploadIdx = block.indexOf("await transferSelection("); // A1: the V1 signed transfer
+    const videosIdx = block.indexOf('sendAppRequest("finalize"');
     // Analysis request authority closure: the pending analysis row is created by
     // the trusted server doorway, which occupies the old browser insert's step.
-    const analysisIdx = block.indexOf('fetch("/api/v1/analyses"');
-    const apiIdx = block.indexOf('fetch("/api/analyze-swing"');
+    const analysisIdx = block.indexOf('sendAppRequest("analyses"');
+    const apiIdx = block.indexOf('sendAppRequest("analyze"');
 
     for (const [label, idx] of [
       ["await getTrimmedBlob()", blobIdx],
-      [".upload(", uploadIdx],
-      ['.from("swing_videos")', videosIdx],
-      ['fetch("/api/v1/analyses"', analysisIdx],
-      ['fetch("/api/analyze-swing"', apiIdx],
+      ["await transferSelection(", uploadIdx],
+      ['sendAppRequest("finalize"', videosIdx],
+      ['sendAppRequest("analyses"', analysisIdx],
+      ['sendAppRequest("analyze"', apiIdx],
     ] as [string, number][]) {
       expect(idx, `${ANALYZE_PAGE_FILE}: startAnalysis is missing "${label}"`).toBeGreaterThanOrEqual(0);
     }
@@ -1261,6 +1440,134 @@ describe("Progress Hub — phone telemetry renderer and desktop table", () => {
 });
 
 // ============================================================================
+// AG-WEB-READY-10-P20. Progress Hub at 200% zoom (160 and 195 CSS px wide)
+// ============================================================================
+//
+// At 160x284 and 195x422 CSS px the heading's widest word ("Progress", 205px at 36px) ran past the page margin, Analyze Swing
+// and the history heading clipped, the stat-card label icons were squeezed to nothing, Try again lost its icon, and the phone
+// history records overlapped (195-220px) or clipped (160px); Filter's icon was squeezed at every phone width up to about 370px.
+// The fixes are narrow-width variants: from 281px wide the heading keeps its 36px size (its line height is now 1.1, 39.6px,
+// against text-4xl's 40px), and the other layout changes take effect below 320px, 256px or 220px. The icon rules (stat cards,
+// Analyze Swing, Try again, Filter), the history heading's growth and Analyze Swing's centring hold at every width but change
+// nothing while a label fits on one line or a row has room. The work order's browser evidence measures the painted text
+// (whole, italic edge inside the page, icons whole and beside their labels, no avoidable mid-word breaks) at every listed
+// width; these checks keep the source protections and the preserved structure.
+
+/** the class tokens of the first opening tag matching `open` in `source` (a JSX className="…" string) */
+function jsxClassTokens(source: string, open: RegExp, what: string): string[] {
+  const tag = open.exec(source);
+  expect(tag, `${PROGRESS_HUB_FILE}: ${what} not found`).not.toBeNull();
+  const cls = tag![0].match(/className="([^"]*)"/);
+  expect(cls, `${PROGRESS_HUB_FILE}: ${what} has no className`).not.toBeNull();
+  return cls![1].split(/\s+/).filter(Boolean);
+}
+
+describe("AG-WEB-READY-10-P20 — Progress Hub at 200% zoom", () => {
+  const source = readSource(PROGRESS_HUB_FILE);
+
+  it("the heading keeps its id, focus target and words, and sizes to fit the page margins on narrow screens", () => {
+    expect(source).toContain('<h1 id="progress-hub-heading" tabIndex={-1} className=');
+    const h1 = jsxClassTokens(source, /<h1 id="progress-hub-heading"[^>]*>/, "the Progress Hub heading");
+    expect(source).toMatch(/<h1 id="progress-hub-heading"[^>]*>\s*Progress Hub\s*<\/h1>/);
+    const clamp = h1.find((c) => c.startsWith("text-[length:clamp("));
+    expect(clamp, "a fluid size, not a fixed one, below md").toBe("text-[length:clamp(1.125rem,calc((100vw-4.0625rem)/6),2.25rem)]");
+    // the cap is the previous text-4xl (2.25rem), so ordinary phones are unchanged; md and wider keep text-5xl
+    expect(h1).toEqual(expect.arrayContaining(["md:text-5xl", "italic", "font-black", "tracking-tighter", "uppercase", "focus:outline-none"]));
+    expect(h1.filter((c) => /^text-(xs|sm|base|lg|xl|\dxl)$/.test(c))).toEqual([]);
+    // the width the formula subtracts (4.0625rem) is the page wrapper's horizontal padding (px-6 on each side, 3rem) plus a
+    // classic scrollbar (1.0625rem, 17px), which 100vw includes on desktop browsers
+    expect((source.match(/<div className="max-w-7xl mx-auto px-6 py-10">/g) ?? []).length).toBe(2);
+    // the heading is never clipped or cut short to make it fit
+    expect(h1.filter((c) => /^(truncate|overflow-|text-ellipsis|line-clamp-|whitespace-nowrap|max-w-)/.test(c))).toEqual([]);
+  });
+
+  it("the subtitle and Analyze Swing keep their copy, route and 44px height; Analyze Swing centres its content and narrows below 256px", () => {
+    expect(source).toMatch(/<p className="text-\[10px\] font-bold uppercase tracking-\[0\.2em\] text-gray-500 mt-1">/);
+    const header = source.slice(source.indexOf("function ProgressHubHeader()"));
+    expect(header).toMatch(/^function ProgressHubHeader\(\)/);
+    const analyze = jsxClassTokens(header, /<Link\s+href="\/analyze"\s+className="[^"]*"/, "Analyze Swing in the heading row");
+    expect(analyze).toEqual(expect.arrayContaining(["min-h-11", "px-3", "min-[256px]:px-6", "py-3", "flex", "items-center", "justify-center"]));
+    // the target icon keeps its 14px when the label wraps at 200% zoom (the icon element itself is pinned unchanged), and the
+    // wrapped label's lines start beside the icon rather than being centred away from it
+    expect(analyze).toContain("[&>svg]:shrink-0");
+    expect(analyze).not.toContain("text-center");
+    expect(source).toMatch(/<Target size=\{14\} \/>\s*Analyze Swing\s*<\/Link>/);
+  });
+
+  it("the stat cards keep their small label icons whole at every width (they never shrink beside a wrapping label)", () => {
+    for (const icon of ["Trophy", "TrendingUp", "Activity"]) expect(source).toContain(`<${icon} size={10} className="shrink-0" />`);
+    expect(source).toContain('<Trophy className="w-24 h-24 text-golf-green" />'); // the decorative background trophy is unchanged
+  });
+
+  it("Filter never shrinks and moves under the history heading only when it cannot fit beside it; the row narrows its padding below 320px and the decorative icon is left out below 256px", () => {
+    const head = jsxClassTokens(source, /<div className="px-3 min-\[320px\]:px-8 py-6 border-b[^"]*"/, "the history heading row");
+    expect(head).toEqual(expect.arrayContaining(["flex", "flex-wrap", "items-center", "justify-between", "gap-x-3", "gap-y-1"]));
+    // no breakpoint forces one row: a row that cannot hold both wraps instead of squeezing Filter or pushing it past the card
+    expect(head.some((c) => /flex-nowrap$/.test(c))).toBe(false);
+    // the heading grows from zero, so the row wraps only when its longest word plus Filter no longer fit
+    expect(source).toMatch(/<h3 className="flex-1 text-\[10px\] font-black italic tracking-widest text-white uppercase flex items-center gap-2">\s*<Zap /);
+    // the decorative icon appears only from 256px, where the heading's longest word, the icon and Filter fit on one row
+    expect(source).toContain('<Zap size={12} className="text-golf-green hidden min-[256px]:block shrink-0" />');
+    expect(source).toMatch(/Recent Telemetry Logs\s*<\/h3>/);
+    // the Filter control keeps its 44px target and never shrinks; below 320px, where the row's padding is 12px, it reaches only
+    // 8px into that padding so its focus ring stays inside the card's clipping edge (the base's 12px from 320px)
+    expect(source).toMatch(/<button type="button" className="inline-flex items-center justify-center gap-2 min-h-11 min-w-11 shrink-0 px-3 -mr-2 min-\[320px\]:-mr-3 rounded-xl /);
+    expect(source).toMatch(/<Filter size=\{12\} \/>\s*Filter\s*<\/button>/);
+  });
+
+  it("a phone history record never overlaps: the status wraps under the timestamp when needed and the fields stack below 320px", () => {
+    const list = isolateProgressHubMobileList(source);
+    expect(list).toMatch(/className="block px-3 min-\[256px\]:px-5 py-4 /);
+    expect(list).toContain('<div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-3">');
+    // below 320px a wrapped status is left-aligned like the stacked fields; from 320px it keeps to the right edge, as on one row
+    // (AG-WEB-READY-10-P20-A1: and it is never wider than the record)
+    expect(list).toContain('<div className="shrink-0 max-w-full text-left min-[320px]:text-right min-[320px]:ml-auto">');
+    // three columns only from 320px, the base layout at ordinary phone widths (ordinary club names fit their column; a single
+    // word wider than a third of the record still breaks inside its column there, as on the base); below 320px the fields
+    // stack, so a word as wide as the record fits on its own line
+    expect(list).toContain('<div className="grid grid-cols-1 min-[320px]:grid-cols-3 gap-3 mt-4">');
+    expect(list).not.toMatch(/"grid grid-cols-3 /);
+  });
+
+  it("AG-WEB-READY-10-P20-A1: a long status (\"Not analyzed yet\", \"Status unavailable\") wraps between whole words inside the record at 200% zoom; its type is unchanged", () => {
+    const list = isolateProgressHubMobileList(source);
+    const chip = list.match(/<p className="[^"]*">Status<\/p>\s*<span className="([^"]*)">/)?.[1]?.split(/\s+/) ?? [];
+    // capped at the record's width (the record is 86px wide inside at 160px), so the chip wraps between words instead of
+    // running past the card's clipping edge; a word that still cannot fit breaks rather than being cut off
+    // (AG-WEB-READY-10-P21: in gray-400, legible at 4.5:1 or more on the chip's composited surface; gray-600 measured 1.9:1)
+    expect(chip).toEqual(expect.arrayContaining(["inline-block", "max-w-full", "break-words", "py-1", "border", "border-white/5", "bg-white/5", "text-gray-400"]));
+    expect(chip.filter((c) => /^text-gray-[5-9]00$/.test(c))).toEqual([]);
+    // below 220px the side padding is 4px and the letter-spacing the tab bar's narrow one, so every status word the resolver
+    // returns stays whole (the widest, "Interrupted" and "unavailable", measure about 74px and 73px there in the fallback face,
+    // against 76px of room); from 220px the base's 12px padding and widest letter-spacing
+    expect(chip).toEqual(expect.arrayContaining(["px-1", "min-[220px]:px-3", "tracking-wide", "min-[220px]:tracking-widest"]));
+    expect(chip.filter((c) => /^(px-|tracking-)/.test(c.split(":").pop()!)).sort()).toEqual(["min-[220px]:px-3", "min-[220px]:tracking-widest", "px-1", "tracking-wide"].sort());
+    // rounded-xl keeps wrapped lines inside the corners; on one line (23.5px tall) it draws the same curve as rounded-full;
+    // wrapped lines are centred in the chip (a single line fills its chip, so it is unchanged)
+    expect(chip).toContain("rounded-xl");
+    expect(chip).not.toContain("rounded-full");
+    expect(chip).toContain("text-center");
+    // the same 9px black uppercase type: nothing smaller, no truncation, no single-line forcing or scrolling
+    expect(chip).toEqual(expect.arrayContaining(["text-[9px]", "font-black", "uppercase"]));
+    expect(chip.filter((c) => /^(truncate|text-ellipsis|text-clip|whitespace-|overflow-|line-clamp|text-\[[0-8](\.\d+)?px\]|text-xs)/.test(c.split(":").pop()!))).toEqual([]);
+    expect(list).toMatch(/border border-white\/5">\s*\{jobLabel\(swing\) \?\? swing\.status \?\? "pending"\}\s*<\/span>/);
+  });
+
+  it("the load-error panel's icon sits above the message below 220px and Try again keeps its icon; retry and focus handoff are unchanged", () => {
+    const panel = readSource("components/dashboard/ProgressHubLoadError.tsx");
+    expect(panel).toContain('rounded-4xl px-3 min-[220px]:px-6 py-5 mb-10');
+    expect(panel).toContain('<div key={failures} role="alert" className="flex flex-col min-[220px]:flex-row items-start gap-2 min-[220px]:gap-3 flex-1 min-w-0">');
+    expect(panel).toContain('className="text-red-400 shrink-0 mt-0.5" aria-hidden="true"');
+    expect(panel).toContain('document.getElementById("progress-hub-heading")?.focus();');
+    expect(panel).toContain("startTransition(() => router.refresh());");
+    // Try again keeps its icon whole: the icon never shrinks, and the label wraps between its words when the panel is narrow,
+    // its lines starting beside the icon
+    expect(panel).toMatch(/onClick=\{retry\}[\s\S]*className="shrink-0 inline-flex items-center justify-center gap-2 \[&>svg\]:shrink-0 text-left min-h-11 min-w-11 px-1\.5 min-\[220px\]:px-5 /);
+    expect(panel).toContain('<RotateCcw size={14} aria-hidden="true" />');
+  });
+});
+
+// ============================================================================
 // Telemetry swing estimates — narrow-screen containment (RW3-S1, S6-R1)
 // ============================================================================
 //
@@ -1307,5 +1614,74 @@ describe("Telemetry swing estimates — narrow-screen containment", () => {
     for (const removed of ["function EquipmentOptimizer(", "Equipment Optimizer Insight", "hipSpeedIndex", "HSI", "Shaft Flex", "Driver Config", "Ball Spec"]) {
       expect(source, `${TELEMETRY_PAGE_FILE}: removed optimizer element returned: ${removed}`).not.toContain(removed);
     }
+  });
+});
+
+// AG-WEB-READY-10-P24-A1, P25: with a clip open from lg, the workspace's preview, action and timeline (and the club row before xl) fit one screen. The drawn
+// geometry is measured in a real browser by the work order's evidence run; these checks pin the classes it depends on.
+describe("Analyze Swing — tablet preview fits one screen between lg and xl, and the workspace from xl", () => {
+  const RANGE = "lg:max-xl:";
+  const WIDE = "lg:";
+  const classesAt = (source: string, anchor: string): string[] => {
+    const at = source.indexOf(anchor);
+    expect(at, `${ANALYZE_PAGE_FILE}: could not locate ${anchor}`).toBeGreaterThanOrEqual(0);
+    expect(source.indexOf(anchor, at + 1), `${ANALYZE_PAGE_FILE}: ${anchor} is not unique`).toBe(-1);
+    const quoted = source.slice(at + anchor.length).match(/className=(?:\{previewUrl \? )?"([^"]*)"/);
+    expect(quoted, `${ANALYZE_PAGE_FILE}: no class list after ${anchor}`).not.toBeNull();
+    return quoted![1].split(/\s+/).filter(Boolean);
+  };
+  const ranged = (tokens: string[], range = RANGE) => tokens.filter((x) => x.startsWith(range)).map((x) => x.slice(range.length)).sort();
+  const WRAPPER = "wrapper adds no box. */}";
+  const PREVIEW = "        ) : (\n          <div className=\"flex-1 relative";
+  const source = readSource(ANALYZE_PAGE_FILE).replace(/\r\n/g, "\n");
+
+  it("one wrapper gives the workspace a minimum of the small viewport's height, and no box anywhere else", () => {
+    const tokens = classesAt(source, WRAPPER);
+    expect(tokens.filter((x) => !x.startsWith(RANGE))).toEqual(["contents"]);
+    expect(ranged(tokens)).toEqual(["flex", "flex-col", "min-h-screen", "min-h-svh", "pb-[env(safe-area-inset-bottom)]"]);
+    expect(source.slice(source.indexOf(WRAPPER), source.indexOf("EQ4-S1 Mobile Club Context Panel"))).toContain('" : "contents"}>');
+  });
+
+  it("the preview takes the space that is left, and may grow past the screen instead of clipping", () => {
+    expect(source.split(PREVIEW)).toHaveLength(2);
+    expect(ranged(source.split(PREVIEW)[1].split('"')[0].split(/\s+/), WIDE)).toEqual(["basis-0", "overflow-visible"]);
+  });
+
+  it("the whole frame is drawn inside that space without cropping", () => {
+    const at = source.indexOf(PREVIEW);
+    const frame = source.slice(at + PREVIEW.length).match(/<div className="([^"]*)"\n\s*style=\{\{ aspectRatio: videoAspect \?\? "auto" \}\}>/);
+    expect(frame).not.toBeNull();
+    expect(ranged(frame![1].split(/\s+/), WIDE)).toEqual(["basis-0", "grow", "max-h-none", "min-h-56", "w-full"]);
+    const video = classesAt(source, "<video ref={videoRef}");
+    expect(video).toContain("object-contain");
+    expect(ranged(video, WIDE)).toEqual(["absolute", "h-full", "inset-0", "w-full"]);
+  });
+
+  it("the action follows the frame in the flow from lg, and stays an overlay below it", () => {
+    const tokens = classesAt(source, "never covers the golfer) */}");
+    expect(tokens.filter((x) => !x.startsWith(WIDE))).toEqual(["absolute", "bottom-4", "left-4", "right-4", "z-40"]);
+    expect(ranged(tokens, WIDE)).toEqual(["p-4", "shrink-0", "static", "w-full"]);
+  });
+
+  it("P25: from xl the telemetry card sits above the video in the flow instead of over it", () => {
+    const card = classesAt(source, "so it does not cover the golfer) */}");
+    expect(card.filter((x) => !x.startsWith("xl:"))).toEqual(["absolute", "top-4", "left-4", "z-30"]);
+    expect(ranged(card, "xl:")).toEqual(["order-first", "p-4", "self-start", "shrink-0", "static"]);
+  });
+
+  it("P25: from xl the workspace column scrolls when its content is taller, and the timeline is never squeezed", () => {
+    const left = getAnalyzePageLayoutClasses(source).left.split(/\s+/);
+    expect(left).toContain("xl:overflow-y-auto");
+    expect(left.filter((x) => /overflow-(y-)?(hidden|clip)/.test(x))).toEqual([]);
+    const timeline = classesAt(source, "{/* ── Timeline Scrubber ── */}");
+    expect(timeline).toEqual(expect.arrayContaining(["h-28", "xl:shrink-0"]));
+    // no height is a guess at the browser's bars
+    expect(source).not.toMatch(/calc\(100(vh|svh|dvh)|innerHeight|visualViewport/);
+  });
+
+  it("the order stays club, preview, action, message, timeline, results", () => {
+    const order = [WRAPPER, "EQ4-S1 Mobile Club Context Panel", "<video ref={videoRef}", "{/* Action bar", "<div ref={previewErrorRef}", "Timeline Scrubber ──", "RIGHT: Results deck"].map((x) => source.indexOf(x));
+    expect(order.every((x) => x >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 });

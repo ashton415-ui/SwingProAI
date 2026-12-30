@@ -49,18 +49,32 @@ describe("analyze page upload controls are keyboard reachable", () => {
 });
 
 describe("report status pill agrees with the failure panel", () => {
-  // Found by local browser acceptance: after a definite provider failure the
-  // panel said "Analysis Failed" while the pill still showed the initial
-  // "pending" from the server render.
-  it("the processing state reports failure to its parent and clears it on Retry", () => {
-    expect(report).toMatch(/setError\(res\.error\);\s*onFailed\?\.\(true\);/);
-    expect(report).toMatch(/setError\(NETWORK_FAILURE_COPY\);\s*onFailed\?\.\(true\);/);
-    expect(report).toMatch(/setError\(null\); onFailed\?\.\(false\);/);
-    expect(report).toContain("onFailed={setFailedNow}");
+  // Found by local browser acceptance (ENT-1D): after a definite provider
+  // failure the panel said "Analysis Failed" while the pill still showed the
+  // initial "pending" from the server render. AG-WEB-READY-04 F1 / F1-A1: the
+  // pill shows what the page knows about the saved status. Only the server's
+  // video-unusable answer makes it "failed"; a readable 500/400 (an attempt
+  // that may have recorded a failure) makes it "unconfirmed"; a 503, an
+  // unreachable server, an unreadable or malformed answer, or one showing the
+  // status may be out of date (404, 409) keeps the status the page last knew,
+  // labelled "Last known status"; and only a valid
+  // completed answer for this analysis replaces it. These are source checks;
+  // lib/web-ready04-report-status.test.tsx renders every case.
+  it("each answer reaches the parent as what it is: a stored failure, an unconfirmed attempt or an ambiguous outcome", () => {
+    expect(report).toMatch(/if \(unusable\) onStoredFailure\?\.\(\);\s*else if \(kind === "attempt"\) onStatusNote\?\.\("unconfirmed"\);\s*else if \(kind === "unavailable" \|\| kind === "unknown" \|\| \(kind === "refused" && \(httpStatus === 404 \|\| httpStatus === 409\)\)\) onStatusNote\?\.\("last_known"\);/);
+    expect(report).toMatch(/setError\(NETWORK_FAILURE_COPY\);\s*onStatusNote\?\.\("last_known"\);/);
+    expect(report).toMatch(/const completed = completedAnalysis\(\(res as \{ data\?: unknown \}\)\.data, analysisId\);/);
+    expect(report).toMatch(/if \(d\.id !== analysisId \|\| d\.status !== "complete"\) return null;/);
+    expect(report).toContain("onComplete(completed);");
+    expect(report).not.toMatch(/onComplete\(res\.data|onFailed|setFailedNow/);
   });
 
-  it("the pill shows failed while the failure is displayed", () => {
-    expect(report).toContain('{isStalled ? "interrupted" : failedNow ? "failed" : analysis.status}');
+  it("the pill shows failed only for a stored failure and labels a status it cannot confirm as last known", () => {
+    // P2: with a durable attempt state the pill names it (Queued, Analyzing, ...); without one, the saved status as before
+    expect(report).toContain('{isStalled ? "interrupted" : storedFailedNow ? "failed" : statusNote === "unconfirmed" ? "unconfirmed" : jobLabel ?? analysis.status}');
+    expect(report).toContain('const LAST_KNOWN_LABEL = "Last known status";');
+    expect(report).toContain('const lastKnown = statusNote === "last_known" && !storedFailedNow && !isStalled;');
+    expect(report).toContain('{lastKnown ? LAST_KNOWN_LABEL : "Status"}');
   });
 });
 
@@ -119,7 +133,7 @@ describe("video file checks and upload recovery copy", () => {
   });
 
   it("refuses a final clip the analysis cannot read, before anything is uploaded", () => {
-    const run = page.slice(page.indexOf("const blob = await getTrimmedBlob();"), page.indexOf(".from(BUCKET).upload("));
+    const run = page.slice(page.indexOf("const blob = intent.blob ?? await getTrimmedBlob();"), page.indexOf(".from(BUCKET).upload("));
     expect(run).toContain("if (blob.size < MIN_VIDEO_BYTES) throw new Error(EMPTY_VIDEO_MESSAGE);");
     expect(run).toContain("if (blob.size > MAX_ANALYSIS_VIDEO_BYTES) throw new Error(CLIP_TOO_LARGE_MESSAGE);");
   });
@@ -147,24 +161,38 @@ describe("a revisited failed analysis shows why, without requesting another anal
   const swingsPage = readFileSync(path.join(__dirname, "..", "app/(dashboard)/swings/[id]/page.tsx"), "utf8");
 
   it("both server pages classify a failed row from its stored object, and only a failed row", () => {
-    expect(reportPage).toContain('view.status === "failed"\n      ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)\n      : null;');
+    // Full-swing media binding: a full-swing row is classified against its finalized Storage version
+    // (classifyFailedBoundSwingVideo); a putting row on the swings page keeps the unbound classifier. Only a failed row is
+    // classified on either page.
+    expect(reportPage).toContain('view.status === "failed"\n      ? await classifyFailedBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version)\n      : null;');
     expect(reportPage).toContain("failedReason={failedReason}");
-    expect(swingsPage).toContain('swing.status === "failed"\n      ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)\n      : null;');
+    expect(swingsPage).toContain('swing.status === "failed"\n      ? (isPutt\n        ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)\n        : await classifyFailedBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version))\n      : null;');
   });
 
   it("the report's stored failed view shows the upload-again guidance with no Retry, and keeps Retry otherwise", () => {
-    const unusable = report.slice(report.indexOf("{isFailed && !showProcessing && failedReason === VIDEO_UNUSABLE_STATUS && ("), report.indexOf("{isFailed && !showProcessing && failedReason !== VIDEO_UNUSABLE_STATUS && ("));
+    // AG-WEB-READY-09-P1: any other stored failure is now shown by the report's status panel (its explicit, guarded
+    // "Retry analysis" action), so the two views are read from their own places; the assertions are unchanged.
+    const start = report.indexOf("{isFailed && !showProcessing && failedReason === VIDEO_UNUSABLE_STATUS && (");
+    const unusable = report.slice(start, report.indexOf("{isComplete && !showProcessing && <CoachingReport", start));
+    expect(start).toBeGreaterThan(0);
     expect(unusable).toContain("{VIDEO_UNUSABLE_COPY}");
     expect(unusable).toContain("Upload a new video");
     expect(unusable).not.toContain("Retry");
     expect(unusable).not.toContain("onClick");
-    const other = report.slice(report.indexOf("{isFailed && !showProcessing && failedReason !== VIDEO_UNUSABLE_STATUS && ("));
+    // P2: an analysis with a durable attempt is shown by its attempt (failed attempts keep their own guidance)
+    // A1: an unreadable attempt state is shown as such (the status panel), not as the stored failure's guidance
+    expect(report).toContain("const showProcessing = !isComplete && (statusUnavailable || !(isFailed && failedReason === VIDEO_UNUSABLE_STATUS && !job?.attempt));");
+    const other = report.slice(report.indexOf('if (storedStatus === "failed") {'));
+    expect(report.indexOf('if (storedStatus === "failed") {')).toBeGreaterThan(0);
     expect(other.slice(0, 1400)).toContain("Retry");
   });
 
   it("the swings page names the reason or offers a way forward for every failed row", () => {
-    expect(swingsPage).toContain('{swing.status === "failed" && failedReason === VIDEO_UNUSABLE_STATUS && (');
-    expect(swingsPage).toContain('{swing.status === "failed" && failedReason !== VIDEO_UNUSABLE_STATUS && (');
+    // P2: the failed view follows the durable attempt when one exists (and the stored status otherwise)
+    expect(swingsPage).toContain("{isUnusableView && (");
+    expect(swingsPage).toContain('const isUnusableView = isFailedView && (failedReason === VIDEO_UNUSABLE_STATUS || job?.attempt?.failureKind === "video_unusable");');
+    expect(swingsPage).toContain('{isFailedView && !isUnusableView && !hasRetryableAttempt && (');
+    expect(swingsPage).toContain('This analysis didn&apos;t finish. You can retry it from its report.'); // P2: a failed attempt's way forward
     // Family-neutral, like the stalled banner beside it.
     expect(swingsPage).toContain("This analysis didn&apos;t finish. Recording the swing again starts a new analysis.");
   });
@@ -197,5 +225,99 @@ describe("dashboard navigation fits phone widths and meets the touch target", ()
     const controls = Array.from(layout.matchAll(/className="(flex items-center gap-3 px-3 py-2\.5[^"]*)"/g), (m) => m[1]);
     expect(controls.length).toBe(3);
     for (const cls of controls) expect(cls).toMatch(/\bmin-h-11\b/);
+  });
+});
+
+describe("the preview error banner at narrow widths and high zoom", () => {
+  // AG-WEB-READY-10-P21-A1: at 200% zoom on a 320px phone (160 CSS px) the message beside the icon and the close control
+  // had a few characters per line, and the banner was brought into view behind the shell's 96px two-row header (below
+  // 220px) and 88px two-row tabs (below 256px), which the fixed 4.5rem/5rem offsets did not cover. Below 320px the
+  // message now takes the alert's full width under the icon and close control; the offsets are the shell's own
+  // dimensions and safe-area insets, used once each. Wording, role, refs, order, handlers and timing are unchanged; the
+  // browser run is the behavioural evidence.
+  const start = page.indexOf("{previewUrl && error && (");
+  const block = page.slice(start, page.indexOf("{/* ── Timeline Scrubber ── */}", start));
+  const cls = (re: RegExp) => {
+    const m = block.match(re);
+    expect(m).not.toBeNull();
+    return m![1].split(/\s+/);
+  };
+  const wrapper = () => cls(/<div ref=\{previewErrorRef\}\s+className="([^"]*)"/);
+  const alert = () => cls(/<div role="alert" className="([^"]*)"/);
+  const message = () => cls(/<AlertCircle size=\{18\} className="text-red-400 shrink-0 mt-0\.5" \/>\s*<div className="([^"]*)">\s*<p className="text-sm text-white">\{error\}<\/p>/);
+  const choose = () => cls(/onClick=\{\(\) => \{ setFile\(null\); setPreviewUrl\(null\); setResult\(null\); setError\(null\); \}\}\s+className="([^"]*)">\s*Choose another video\s*<\/button>/);
+  const dismiss = () => cls(/<button onClick=\{\(\) => setError\(null\)\} aria-label="Dismiss message"\s+className="([^"]*)">\s*<X size=\{16\} \/>/);
+  const RING = ["focus-visible:outline", "focus-visible:outline-2", "focus-visible:-outline-offset-2", "focus-visible:outline-golf-green"];
+  // --banner-mt / --banner-mb are where the clear space begins and ends. Where space is tightest (the two-row tabs below
+  // 256px, and phones under 460px tall) the banner's own scroll margins take back its 0.75rem padding, so a message that
+  // fits between the bars arrives wholly between them (a margin box taller than the screen would be aligned to one edge and
+  // overrun the other). Elsewhere (from 256px wide and 460px tall, and from the tablet width) every message fits with room
+  // to spare, so the padding shows as space beside the bars. Each action keeps a little room when focus brings it in.
+  const SCROLL_BANNER = ["scroll-mt-[calc(var(--banner-mt)-0.75rem)]", "scroll-mb-[calc(var(--banner-mb)-0.75rem)]",
+    "min-[256px]:[@media(min-height:460px)]:scroll-mt-[var(--banner-mt)]", "min-[256px]:[@media(min-height:460px)]:scroll-mb-[var(--banner-mb)]",
+    "md:scroll-mt-[var(--banner-mt)]", "md:scroll-mb-[var(--banner-mb)]"];
+  const SCROLL_ACTION = ["scroll-mt-[calc(var(--banner-mt)+0.5rem)]", "scroll-mb-[calc(var(--banner-mb)+0.5rem)]"];
+
+  it("finds the one preview banner, after the preview and before the timeline", () => {
+    expect(start).toBeGreaterThan(0);
+    expect(page.indexOf("{previewUrl && error && (", start + 1)).toBe(-1);
+    expect(block.length).toBeGreaterThan(0);
+  });
+
+  it("below 320px the message takes the full width under the icon and close control; from 320px the row is as before", () => {
+    expect(alert()).toEqual(expect.arrayContaining(["flex", "flex-wrap", "min-[320px]:flex-nowrap", "items-start", "gap-3", "p-3", "min-[320px]:p-4"]));
+    expect(message()).toEqual(["order-last", "basis-full", "min-[320px]:order-none", "min-[320px]:basis-auto", "min-w-0"]);
+    // the side margin narrows only where the shell's tabs are in two rows (below 256px)
+    expect(wrapper()).toEqual(expect.arrayContaining(["px-2", "min-[256px]:px-4", "pt-3", "pb-3", "bg-black"]));
+  });
+
+  it("keeps the type and the whole message: no smaller text, truncation, clipping or hidden content", () => {
+    expect(block).toContain('<p className="text-sm text-white">{error}</p>');
+    expect(block).not.toMatch(/\b(truncate|line-clamp-\d|overflow-hidden|overflow-clip|hidden|sr-only|text-\[\d)/);
+  });
+
+  it("brings the banner and each action clear of the shell's header, tabs and safe-area insets, each counted once", () => {
+    const w = wrapper();
+    expect(w).toEqual(expect.arrayContaining([
+      "[--banner-mt:calc(var(--shell-header)+env(safe-area-inset-top))]",
+      // short phones: the header scrolls with the page; from lg there is no top bar
+      "max-md:[@media(max-height:459px)]:[--banner-mt:env(safe-area-inset-top)]",
+      "lg:[--banner-mt:env(safe-area-inset-top)]",
+      "[--banner-mb:calc(var(--shell-nav)+env(safe-area-inset-bottom))]",
+      // from md the phone tabs give way to the tablet rail and the desktop sidebar
+      "md:[--banner-mb:env(safe-area-inset-bottom)]",
+      ...SCROLL_BANNER,
+    ]));
+    // the margin taken back is exactly the banner's own vertical padding
+    expect(w).toEqual(expect.arrayContaining(["pt-3", "pb-3"]));
+    const vars = w.filter((c) => c.includes("[--banner-"));
+    expect(vars.length).toBe(5);
+    for (const c of vars) expect(c.match(/env\(safe-area-inset-/g)?.length).toBe(1);
+    expect(block).not.toMatch(/scroll-m[tb]-\[calc\((4\.5|5)rem/);
+    // the shell defines the dimensions this banner reads
+    const layout = readFileSync(path.join(__dirname, "..", "app/(dashboard)/layout.tsx"), "utf8");
+    expect(layout).toContain("[--shell-header:6rem] min-[220px]:[--shell-header:3.5rem] [--shell-nav:5.5rem] min-[256px]:[--shell-nav:4rem]");
+    expect(choose()).toEqual(expect.arrayContaining(SCROLL_ACTION));
+    expect(dismiss()).toEqual(expect.arrayContaining(SCROLL_ACTION));
+  });
+
+  it("both actions stay 44px targets with a visible keyboard focus ring", () => {
+    expect(choose()).toEqual(expect.arrayContaining(["mt-3", "min-h-11", "px-4", ...RING]));
+    // rounded like the card corner it sits in, so the ring follows the corner
+    expect(dismiss()).toEqual(expect.arrayContaining(["ml-auto", "shrink-0", "min-w-11", "min-h-11", "rounded-xl", ...RING]));
+  });
+
+  it("keeps the wording, role, ref, order, handlers, conditional action and nearest-edge arrival", () => {
+    expect(block).toContain("{(error === CLIP_TIMING_PENDING_MESSAGE || error === CLIP_TIMING_UNREADABLE_MESSAGE) && (");
+    expect(block).toContain('<button type="button" onClick={() => { setFile(null); setPreviewUrl(null); setResult(null); setError(null); }}');
+    const order = ["<div ref={previewErrorRef}", '<div role="alert"', "<AlertCircle", "<p ", "Choose another video", 'aria-label="Dismiss message"'].map((s) => block.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(block.match(/<button/g)?.length).toBe(2);
+    expect(page).toMatch(/if \(!error \|\| !previewUrl\) return;\s*const el = previewErrorRef\.current;\s*if \(!el \|\| typeof el\.scrollIntoView !== "function"\) return;\s*el\.scrollIntoView\(\{ block: "nearest" \}\);\s*\}, \[error, previewUrl\]\);/);
+  });
+
+  it("leaves the file refusal shown without a preview as it was", () => {
+    expect(page).toContain('<div role="alert" className="m-4 mb-0 bg-red-500/10 border border-red-500/40 p-3 rounded-xl flex items-start gap-2">');
   });
 });

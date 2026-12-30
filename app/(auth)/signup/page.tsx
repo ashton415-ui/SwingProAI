@@ -5,6 +5,7 @@ import { useFormStatus } from "react-dom";
 import { signupAction } from "./actions";
 import Link from "next/link";
 import { LogIn, UserPlus, Zap } from "lucide-react";
+import ResendConfirmation from "@/components/ResendConfirmation";
 
 // Shown for every returned sign-up failure. It never repeats provider text and never says whether an account exists.
 const SIGN_UP_FAILED =
@@ -237,6 +238,8 @@ function SignupContinue() {
         <LogIn aria-hidden="true" size={16} />
         Sign in
       </Link>
+      {/* AG-WEB-READY-10-P16: for a golfer whose email has not arrived or whose link expired before it was opened */}
+      <ResendConfirmation />
     </section>
   );
 }

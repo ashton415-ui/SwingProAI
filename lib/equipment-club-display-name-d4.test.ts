@@ -356,3 +356,169 @@ describe("D4 display name — no inference", () => {
     expect(source).toContain('import type { UserEquipment } from "@/types/database"');
   });
 });
+
+// ============================================================================
+// AG-WEB-READY-10-P26. The manufacturer is shown once when the model already
+// leads with it.
+// ============================================================================
+
+describe("P26 display name — a model that already leads with its manufacturer", () => {
+  it("names the reported club once: 7I · Callaway Quantum Max Irons", () => {
+    const saved = club({
+      club_designation: "7I",
+      brand: "Callaway",
+      model: "Callaway Quantum Max Irons",
+    });
+    const before = { ...saved };
+
+    expect(getClubDisplayName(saved)).toBe("7I · Callaway Quantum Max Irons");
+    expect(saved, "the saved values are read, never rewritten").toEqual(before);
+  });
+
+  it("follows the same rule without a designation and without a legal one", () => {
+    const quantum = { brand: "Callaway", model: "Callaway Quantum Max Irons" };
+    expect(getClubDisplayName(club(quantum))).toBe("Callaway Quantum Max Irons");
+    expect(
+      getClubDisplayName(club({ ...quantum, club_designation: forceDesignation("3W") }))
+    ).toBe("Callaway Quantum Max Irons");
+    expect(getClubDisplayName(club({ ...quantum, club_type: "Driver", club_designation: null }))).toBe(
+      "Callaway Quantum Max Irons"
+    );
+  });
+
+  it.each([
+    ["an all-capitals brand", "PING", "PING G440 Max Driver", "PING G440 Max Driver"],
+    ["a mixed-case brand", "TaylorMade", "TaylorMade Qi35 Driver", "TaylorMade Qi35 Driver"],
+    ["a multiword brand", "Scotty Cameron", "Scotty Cameron Phantom 5", "Scotty Cameron Phantom 5"],
+    ["punctuation in the model", "Mizuno", "Mizuno M.Craft Kyoto.P", "Mizuno M.Craft Kyoto.P"],
+    ["pattern characters in the brand", "A.C+ (Golf)", "A.C+ (Golf) One*", "A.C+ (Golf) One*"],
+    ["a brand repeated later in the model", "PING", "PING Blueprint by PING", "PING Blueprint by PING"],
+    ["a model that names the brand twice itself", "PING", "PING PING G440", "PING PING G440"],
+    ["inner spacing", "PING", "PING  G440", "PING  G440"],
+  ])("shows the model as stored for %s", (_label, brand, model, expected) => {
+    expect(getClubDisplayName(club({ brand, model }))).toBe(expected);
+  });
+
+  it.each([
+    ["a partial word", "Callaway", "Callaways Best", "Callaway Callaways Best"],
+    ["a joined word", "PING", "PINGG440", "PING PINGG440"],
+    ["a hyphen instead of a space", "PING", "PING-G440", "PING PING-G440"],
+    ["the brand inside the model", "Callaway", "Odyssey by Callaway Two", "Callaway Odyssey by Callaway Two"],
+    ["only the first word of a multiword brand", "Scotty Cameron", "Scotty Phantom 5", "Scotty Cameron Scotty Phantom 5"],
+    ["a brand whose pattern would match but whose text does not", "M.Craft", "MxCraft One", "M.Craft MxCraft One"],
+    ["upper case in the model only", "Callaway", "CALLAWAY Quantum", "Callaway CALLAWAY Quantum"],
+    ["lower case in the model only", "PING", "ping G440", "PING ping G440"],
+    ["a different maker's line", "Callaway", "Odyssey Ai-ONE Rossie DB", "Callaway Odyssey Ai-ONE Rossie DB"],
+    ["the brand and nothing else", "PING", "PING", "PING PING"],
+    ["the brand and only a space", "PING", "PING ", "PING PING"],
+    ["the brand and only spaces", "PING", "PING   ", "PING PING"],
+    ["a leading space before the brand", "PING", " PING G440", "PING  PING G440"],
+  ])("keeps the earlier joined name for %s", (_label, brand, model, expected) => {
+    expect(getClubDisplayName(club({ brand, model }))).toBe(expected);
+  });
+
+  it("keeps the earlier result for absent and blank parts", () => {
+    expect(getClubDisplayName(club({ brand: null, model: "Callaway Quantum" }))).toBe("Callaway Quantum");
+    expect(getClubDisplayName(club({ brand: "", model: "Callaway Quantum" }))).toBe("Callaway Quantum");
+    expect(getClubDisplayName(club({ brand: "", model: " G440" }))).toBe("G440");
+    expect(getClubDisplayName(club({ brand: " ", model: "  G440" }))).toBe("G440");
+    expect(getClubDisplayName(club({ brand: "Callaway", model: "" }))).toBe("Callaway");
+    expect(getClubDisplayName(club({ brand: "Callaway", model: null }))).toBe("Callaway");
+    expect(getClubDisplayName(club({ brand: " ", model: " " }))).toBe("Iron");
+  });
+
+  it("leaves a custom club's own words exactly as entered, repeats included", () => {
+    expect(
+      getClubDisplayName(
+        club({ custom_club: true, brand: null, model: null, custom_brand: "Acme", custom_model: "Acme Prototype" })
+      )
+    ).toBe("Acme Acme Prototype");
+    expect(
+      getClubDisplayName(
+        club({
+          club_designation: "7I",
+          custom_club: true,
+          custom_brand: null,
+          custom_model: null,
+          brand: "Callaway",
+          model: "Callaway Quantum Max Irons",
+        })
+      ),
+      "a custom row that falls back to its legacy text keeps the earlier wording too"
+    ).toBe("7I · Callaway Callaway Quantum Max Irons");
+    expect(
+      getClubDisplayName(
+        club({ custom_club: true, custom_brand: null, custom_model: "Custom Shop", brand: null, model: null })
+      )
+    ).toBe("Custom Custom Shop");
+  });
+
+  it("applies to a legacy row by its text alone, since no catalog linkage reaches this helper", () => {
+    const legacy = club({ brand: "Callaway", model: "Callaway Apex 21" });
+    expect(Object.keys(legacy)).not.toContain("equipment_model_id");
+    expect(getClubDisplayName(legacy)).toBe("Callaway Apex 21");
+  });
+});
+
+describe("P26 display name — every versioned catalog model", () => {
+  interface CatalogFile {
+    manufacturers?: Array<{ canonical_name: string; slug: string }>;
+    models: Array<{ catalog_key: string; manufacturer_slug: string; canonical_name: string; club_type?: ClubType }>;
+  }
+  const readCatalog = (name: string) => JSON.parse(readSource(`data/${name}.json`)) as CatalogFile;
+
+  /** Manufacturer names as seeded: the foundation migration's rows, then any a catalog file adds. */
+  const manufacturerNames = new Map<string, string>();
+  const foundation = readSource("supabase/migrations/20260725020835_equipment_intelligence_putting_foundation.sql");
+  for (const row of Array.from(foundation.matchAll(/^ {2}\('([^']+)', '([a-z]+)', '[a-z]+'\)[,;]$/gm))) {
+    manufacturerNames.set(row[2], row[1]);
+  }
+
+  /** The only catalog models whose own name does not lead with the manufacturer, and their full expected names. */
+  const TWO_PART_NAMES: Readonly<Record<string, string>> = {
+    "Odyssey Ai-ONE 2-Ball CH": "Callaway Odyssey Ai-ONE 2-Ball CH",
+    "Odyssey Ai-ONE Rossie DB": "Callaway Odyssey Ai-ONE Rossie DB",
+    "Odyssey Ai-ONE Square 2 Square #7 Center Shaft": "Callaway Odyssey Ai-ONE Square 2 Square #7 Center Shaft",
+    "Scotty Cameron Phantom 5": "Titleist Scotty Cameron Phantom 5",
+    "Scotty Cameron Phantom 5.2": "Titleist Scotty Cameron Phantom 5.2",
+    "Scotty Cameron Phantom 5.5": "Titleist Scotty Cameron Phantom 5.5",
+    "Scotty Cameron Phantom 5 OC": "Titleist Scotty Cameron Phantom 5 OC",
+    "Scotty Cameron Phantom 7": "Titleist Scotty Cameron Phantom 7",
+    "Scotty Cameron Phantom 7.2": "Titleist Scotty Cameron Phantom 7.2",
+    "Scotty Cameron Phantom 7.5": "Titleist Scotty Cameron Phantom 7.5",
+  };
+
+  it.each([
+    ["equipment-catalog-non-putters-v1", 30, 30],
+    ["equipment-catalog-non-putters-v2", 201, 201],
+    ["equipment-catalog-putters-v1", 21, 11],
+  ])("%s: %i models, %i of them already led by the manufacturer", (file, total, led) => {
+    const catalog = readCatalog(file);
+    for (const m of [...(readCatalog("equipment-catalog-non-putters-v1").manufacturers ?? []), ...(catalog.manufacturers ?? [])]) {
+      manufacturerNames.set(m.slug, m.canonical_name);
+    }
+    expect(new Set(catalog.models.map((m) => m.catalog_key)).size).toBe(total);
+
+    let shownAsStored = 0;
+    for (const model of catalog.models) {
+      const brand = manufacturerNames.get(model.manufacturer_slug);
+      expect(brand, `${model.manufacturer_slug} must be a seeded manufacturer`).toBeDefined();
+      const expected = TWO_PART_NAMES[model.canonical_name] ?? model.canonical_name;
+      expect(
+        getClubDisplayName(club({ club_type: model.club_type ?? "Putter", brand, model: model.canonical_name })),
+        model.catalog_key
+      ).toBe(expected);
+      if (expected === model.canonical_name) shownAsStored += 1;
+    }
+    expect(shownAsStored).toBe(led);
+  });
+
+  it("keeps the manufacturer on exactly the ten Odyssey and Scotty Cameron models", () => {
+    const putters = readCatalog("equipment-catalog-putters-v1").models.map((m) => m.canonical_name);
+    const kept = Object.keys(TWO_PART_NAMES);
+    expect(kept.filter((name) => name.startsWith("Odyssey "))).toHaveLength(3);
+    expect(kept.filter((name) => name.startsWith("Scotty Cameron "))).toHaveLength(7);
+    expect(kept).toHaveLength(10);
+    for (const name of kept) expect(putters).toContain(name);
+  });
+});

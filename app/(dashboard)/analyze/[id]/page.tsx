@@ -2,7 +2,8 @@ import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/utils/supabase/server";
 import { getHistoricalEquipmentDisplayName } from "@/lib/equipment/historical-equipment-display-name";
 import { authorizeOwnedAnalysisRow } from "@/lib/analysis-result-read-authority";
-import { classifyFailedAnalysisVideo, signOwnedSwingVideoPlayback } from "@/lib/swing-video-source";
+import { readGolferJobState } from "@/lib/analysis-attempt-precedence";
+import { classifyFailedBoundSwingVideo, signOwnedSwingVideoPlayback } from "@/lib/swing-video-source";
 import AnalysisReport, { type AnalysisData } from "./AnalysisReport";
 import Link from "next/link";
 import { ChevronLeft } from "lucide-react";
@@ -13,6 +14,7 @@ export const dynamic = "force-dynamic";
 interface SwingVideoRow {
   id: string;
   storage_path: string | null;
+  storage_version: string | null;
   original_filename: string | null;
   club: string | null;
   created_at: string;
@@ -41,7 +43,7 @@ export default async function AnalysisPage({ params }: { params: { id: string } 
       id, swing_video_id, user_id, club_id, status, analysis_family, equipment_snapshot, analysis_mode, created_at,
       score, feedback, tempo_ratio, swing_speed_mph, spine_angle, hip_rotation, shoulder_rotation,
       swing_video:swing_videos (
-        id, storage_path, original_filename, club, created_at
+        id, storage_path, storage_version, original_filename, club, created_at
       )
     `)
     .eq("id", id)
@@ -102,8 +104,13 @@ export default async function AnalysisPage({ params }: { params: { id: string } 
   // provider call); a failure that may be temporary keeps its Retry.
   const failedReason =
     view.status === "failed"
-      ? await classifyFailedAnalysisVideo(supabase, videoRow?.storage_path, user.id)
+      ? await classifyFailedBoundSwingVideo(supabase, videoRow?.storage_path, user.id, videoRow?.storage_version)
       : null;
+
+  // AG-WEB-READY-10-P2. The durable attempt state, read on the golfer's own session (owner-bound in the database;
+  // golfer-facing states only). A read, never an analysis request. A1: "unavailable" when it cannot be read; the report
+  // then says so and offers only a fresh read (a stored completed report is shown as before).
+  const job = await readGolferJobState(supabase, row.id);
 
   const formattedDate = videoRow?.created_at
     ? new Date(videoRow.created_at).toLocaleDateString("en-US", {
@@ -142,6 +149,7 @@ export default async function AnalysisPage({ params }: { params: { id: string } 
         videoSignedUrl={videoSignedUrl}
         clubDisplayName={clubDisplayName}
         failedReason={failedReason}
+        job={job}
       />
     </div>
   );

@@ -83,7 +83,7 @@ const submissionSource = submissionBody();
  * is now that request rather than a direct `swing_analysis` INSERT.
  */
 function analysisInsertSource(): string {
-  const start = submissionSource.indexOf('fetch("/api/v1/analyses"');
+  const start = submissionSource.indexOf('sendAppRequest("analyses"');
   expect(start, "expected startAnalysis to request an analysis").toBeGreaterThan(-1);
   const end = submissionSource.indexOf("});", start);
   expect(end, "expected the analysis request to close").toBeGreaterThan(start);
@@ -92,7 +92,7 @@ function analysisInsertSource(): string {
 
 /** The `/api/analyze-swing` request, isolated. */
 function analysisRequestSource(): string {
-  const start = submissionSource.indexOf('fetch("/api/analyze-swing"');
+  const start = submissionSource.indexOf('sendAppRequest("analyze"');
   expect(start, "expected startAnalysis to call the analysis API").toBeGreaterThan(-1);
   const end = submissionSource.indexOf("});", start);
   expect(end, "expected the analysis request to close").toBeGreaterThan(start);
@@ -285,9 +285,33 @@ describe("EQ3-S1 Analyze — reuses the shared saved-club foundations", () => {
 
 describe("EQ3-S1 Analyze — one stable managed browser client", () => {
   it("creates the client exactly once, lazily, in a ref", () => {
+    // AG-WEB-READY-03-R1-A3 (owner-approved amendment): the one client is the
+    // managed browser client (its Auth: acquisition, refresh, events) with every
+    // data request — the selector's read, the submission re-check, the Storage
+    // upload and the swing_videos insert — bound to the account the page was
+    // rendered for (lib/drill-hub-session.ts ownerBoundClient). Still created
+    // exactly once, lazily, in a ref, so the selector and the submission share it.
     expect(analyzeSource.match(/createClient\(\)/g) ?? []).toHaveLength(1);
-    expect(analyzeSource).toContain("supabaseRef.current = createClient();");
+    expect(analyzeSource).toContain(
+      "return ownerBoundClient(createClient(), ownerId, process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!);"
+    );
+    expect(analyzeSource).toContain("supabaseRef.current = analyzeClientFor(ownerRef.current);");
     expect(analyzeSource).toMatch(/const\s+supabase\s*=\s*supabaseRef\.current/);
+  });
+
+  it("A3: binds the selector's read and the re-check to the rendered owner, never the first session the browser shows", () => {
+    expect(analyzeSource).toContain('import { confirmOwnerSession, ownerBearer, ownerBoundClient } from "@/lib/drill-hub-session";');
+    expect(analyzeSource).toContain("const ownerRef = useRef<string | null>(rendered?.ownerId ?? null);");
+    // the selector reads only the rendered owner's bag: another account's session settles the panel, never a read
+    const owner = initSource.indexOf("const owner = ownerRef.current;");
+    const mismatch = initSource.indexOf("if (clubsUserId !== owner) {");
+    const read = initSource.indexOf("querySavedClubs(supabase, { userId: clubsUserId })");
+    expect(owner).toBeGreaterThan(-1);
+    expect(owner).toBeLessThan(mismatch);
+    expect(mismatch).toBeLessThan(read);
+    expect(initSource).not.toContain("clubsUserRef");
+    // a re-check refused for the owner says why, and still never substitutes a club
+    expect(submissionSource).toMatch(/if \(currentClubs\.status === "auth_error"\) \{\s*const notConfirmed = await ownerNoLongerConfirmed\(\);/);
   });
 
   it("does not use a memo as the owner of that client", () => {
@@ -353,10 +377,10 @@ describe("EQ3-S1 Analyze — submission order and the club revalidation step", (
     preprocessing: "await getTrimmedBlob()",
     session: "await supabase.auth.getSession()",
     revalidation: "querySavedClubs(supabase, { userId })",
-    storage: ".from(BUCKET).upload(",
-    videos: '.from("swing_videos")',
-    analysis: 'fetch("/api/v1/analyses"',
-    api: 'fetch("/api/analyze-swing"',
+    storage: "await transferSelection(", // A1: the V1 signed transfer
+    videos: 'sendAppRequest("finalize"', // P2: finalize writes the swing_videos row
+    analysis: 'sendAppRequest("analyses"',
+    api: 'sendAppRequest("analyze"',
   } as const;
 
   function at(anchor: string): number {
@@ -712,16 +736,16 @@ describe("EQ3-S2 Analyze — a selected Putter can never enter the full-swing pi
   });
 
   it("refuses before Storage", () => {
-    expect(at(guard)).toBeLessThan(at("supabase.storage"));
+    expect(at(guard)).toBeLessThan(at("await transferSelection(")); // A1: the V1 signed transfer
   });
 
   it("refuses before both database inserts", () => {
-    expect(at(guard)).toBeLessThan(at(String.raw`.from("swing_videos")`));
-    expect(at(guard)).toBeLessThan(at(String.raw`fetch("/api/v1/analyses"`));
+    expect(at(guard)).toBeLessThan(at(String.raw`sendAppRequest("finalize"`)); // P2: the swing_videos row
+    expect(at(guard)).toBeLessThan(at(String.raw`sendAppRequest("analyses"`));
   });
 
   it("refuses before the analysis API call", () => {
-    expect(at(guard)).toBeLessThan(at(String.raw`fetch("/api/analyze-swing"`));
+    expect(at(guard)).toBeLessThan(at(String.raw`sendAppRequest("analyze"`));
   });
 
   it("uses fixed golfer-facing copy that explains rather than blames", () => {
@@ -817,10 +841,12 @@ describe("EQ3-S1 — boundaries this slice must not cross", () => {
 
 // ─── Structural: EQ4-S1 mobile club selector placement ──────────────────────
 describe("EQ4-S1 Analyze — mobile club selector placement", () => {
+  // AG-WEB-READY-10-P24: the row-desktop shell and the panel switch start at xl (1280px); below it the stacked shell and the
+  // selector above capture are used (the sidebar's lg breakpoint no longer turns the Analyze layout into two columns).
   const rootClass =
-    'flex flex-col lg:h-screen lg:flex-row lg:overflow-hidden';
+    'flex flex-col xl:h-screen xl:flex-row xl:overflow-hidden xl:h-svh xl:pb-[env(safe-area-inset-bottom)]';
   const leftClass =
-    'w-full lg:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative';
+    'w-full xl:w-[600px] flex flex-col border-r border-white/10 bg-black flex-shrink-0 relative xl:overflow-y-auto';
   const rightClass =
     'flex-1 bg-[#12140F] overflow-y-auto';
   const mobileMarker = "EQ4-S1 Mobile Club Context Panel";
@@ -849,10 +875,13 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     return analyzeSource.slice(markerIdx, launchIdx);
   }
 
-  it("preserves the established stacked-mobile and row-desktop Analyze shell", () => {
+  it("preserves the stacked Analyze shell below xl and the row-desktop shell from xl", () => {
     expect(analyzeSource).toContain(`<div className="${rootClass}">`);
     expect(analyzeSource).toContain(`<div className="${leftClass}">`);
     expect(analyzeSource).toContain(`<div className="${rightClass}">`);
+    for (const early of ["lg:flex-row", "lg:h-screen", "lg:overflow-hidden", "lg:w-[600px]"]) {
+      expect(analyzeSource, `two-column token "${early}" activates before xl`).not.toContain(early);
+    }
   });
 
   it("places the mobile Club Context Panel inside the LEFT workspace before video import", () => {
@@ -863,10 +892,10 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     expect(leftIdx).toBeGreaterThanOrEqual(0);
     expect(mobileIdx).toBeGreaterThan(leftIdx);
     expect(importIdx).toBeGreaterThan(mobileIdx);
-    expect(mobileBlock()).toContain('className="lg:hidden border-b border-white/5 p-4"');
+    expect(mobileBlock()).toContain('className="xl:hidden border-b border-white/5 p-4"');
   });
 
-  it("keeps the desktop Club Context Panel in the RIGHT deck and hides it below lg", () => {
+  it("keeps the desktop Club Context Panel in the RIGHT deck and hides it below xl", () => {
     const rightIdx = analyzeSource.indexOf(rightClass);
     const desktopIdx = analyzeSource.indexOf(desktopMarker, rightIdx);
     const launchIdx = analyzeSource.indexOf(launchMonitorMarker, desktopIdx);
@@ -875,7 +904,7 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     expect(desktopIdx).toBeGreaterThan(rightIdx);
     expect(launchIdx).toBeGreaterThan(desktopIdx);
     expect(desktopBlock()).toContain(
-      'className="hidden lg:block border-b border-white/5 p-4"',
+      'className="hidden xl:block border-b border-white/5 p-4"',
     );
   });
 
@@ -883,8 +912,10 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
     expect(analyzeSource.match(/<ClubSelector\b/g) ?? []).toHaveLength(2);
     expect(mobileBlock().match(/<ClubSelector\b/g) ?? []).toHaveLength(1);
     expect(desktopBlock().match(/<ClubSelector\b/g) ?? []).toHaveLength(1);
-    expect(mobileBlock()).toContain("lg:hidden");
-    expect(desktopBlock()).toContain("hidden lg:block");
+    expect(mobileBlock()).toContain("xl:hidden");
+    expect(desktopBlock()).toContain("hidden xl:block");
+    expect(mobileBlock(), "the stacked presentation hides at lg (before xl)").not.toContain("lg:hidden");
+    expect(desktopBlock(), "the deck presentation shows at lg (before xl)").not.toContain("lg:block");
     expect(analyzeSource).not.toContain("<select");
     expect(analyzeSource).not.toContain("<optgroup");
   });
@@ -948,10 +979,10 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
       "isPuttingCapturePresentation(savedClubs, selectedClubId)",
     );
     const preprocessing = submissionSource.indexOf("await getTrimmedBlob()");
-    const storage = submissionSource.indexOf("supabase.storage");
-    const videos = submissionSource.indexOf('.from("swing_videos")');
-    const analysis = submissionSource.indexOf('fetch("/api/v1/analyses"');
-    const api = submissionSource.indexOf('fetch("/api/analyze-swing"');
+    const storage = submissionSource.indexOf("await transferSelection("); // A1: the V1 signed transfer
+    const videos = submissionSource.indexOf('sendAppRequest("finalize"'); // P2: the swing_videos row
+    const analysis = submissionSource.indexOf('sendAppRequest("analyses"');
+    const api = submissionSource.indexOf('sendAppRequest("analyze"');
 
     for (const idx of [guard, preprocessing, storage, videos, analysis, api]) {
       expect(idx).toBeGreaterThanOrEqual(0);
@@ -973,5 +1004,255 @@ describe("EQ4-S1 Analyze — mobile club selector placement", () => {
       expect(source, `${label} must not carry analysis_family`).not.toContain("analysis_family");
     }
     expect(analyzeSource).not.toContain("equipment_snapshot");
+  });
+});
+
+// AG-WEB-READY-10-P24-A1: the page's own function runs here against small stand-ins for the two panels. Real rotation, event order
+// and the focus ring are measured in a browser by the work order's evidence run.
+describe("P24-A1, P25, P25-A1 Analyze — keyboard focus follows the club selector across the two-column breakpoint", () => {
+  type FakeSelect = { disabled: boolean; shown: boolean; focused: number; getClientRects: () => unknown[]; focus: () => void };
+  const start = analyzeSource.indexOf("function keepClubSelectorFocus(");
+  const body = analyzeSource.slice(start, analyzeSource.indexOf("\n}\n", start) + 3);
+  const doc: { activeElement: unknown; body: object } = { activeElement: null, body: {} };
+  const select = (shown: boolean, disabled = false): FakeSelect => {
+    const s: FakeSelect = { disabled, shown, focused: 0, getClientRects: () => (s.shown ? [{}] : []), focus: () => { s.focused++; doc.activeElement = s; } };
+    return s;
+  };
+  const panel = (s: FakeSelect | null) => ({ querySelector: (q: string) => (q === "select" ? s : null) });
+  async function run(active: unknown, panels: unknown[], dropped: unknown = null): Promise<void> {
+    expect(start, "keepClubSelectorFocus is missing").toBeGreaterThanOrEqual(0);
+    const { default: ts } = await import("typescript");
+    doc.activeElement = active;
+    new Function("document", "panels", "dropped", `${ts.transpile(body)}; keepClubSelectorFocus(panels[0], panels[1], dropped);`)(doc, panels, dropped);
+  }
+
+  it("moves focus from the hidden selector to the shown one, in both directions", async () => {
+    for (const hiddenFirst of [true, false]) {
+      const from = select(false), to = select(true);
+      await run(from, (hiddenFirst ? [from, to] : [to, from]).map((s) => panel(s)));
+      expect([from.focused, to.focused, doc.activeElement === to]).toEqual([0, 1, true]);
+    }
+  });
+
+  it("moves focus when the browser dropped it first, but not over focus the golfer has since put elsewhere", async () => {
+    for (const active of [doc.body, null]) {
+      const from = select(false), to = select(true);
+      await run(active, [panel(from), panel(to)], from);
+      expect(to.focused).toBe(1);
+    }
+    const from = select(false), to = select(true);
+    await run({}, [panel(from), panel(to)], from);
+    await run(doc.body, [panel(from), panel(to)], {});
+    await run(doc.body, [panel(from), panel(to)], null);
+    expect(to.focused).toBe(0);
+  });
+
+  it("P25-A1: gives focus back to a selector the browser dropped while it was hidden and that is shown again, but never over other focus", async () => {
+    const back = select(true), other = select(false);
+    await run(doc.body, [panel(back), panel(other)], back);
+    expect([back.focused, other.focused]).toEqual([1, 0]);
+    await run({}, [panel(back), panel(other)], back);
+    await run(back, [panel(back), panel(other)], back);
+    expect([back.focused, other.focused]).toEqual([1, 0]);
+  });
+
+  it("leaves a selector that is still shown, and any other focused element, alone", async () => {
+    const shown = select(true), hidden = select(false);
+    for (const active of [shown, null, {}]) {
+      await run(active, [panel(shown), panel(hidden)]);
+      expect([shown.focused, hidden.focused, doc.activeElement === active]).toEqual([0, 0, true]);
+    }
+  });
+
+  it("does nothing for a disabled selector, a missing one, or an unmounted panel", async () => {
+    const disabled = select(false, true), off = select(true, true), from = select(false), to = select(true);
+    await run(disabled, [panel(disabled), panel(to)]);
+    await run(from, [panel(from), panel(off)]);
+    await run(from, [panel(from), panel(null)]);
+    await run(from, [panel(from), null]);
+    await run(from, [null, null]);
+    expect([to.focused, off.focused, from.focused]).toEqual([0, 0, 0]);
+  });
+
+  async function mounter() {
+    const { default: ts } = await import("typescript");
+    const at = analyzeSource.indexOf("const stackedClubRef");
+    const effect = ts.transpile(body + analyzeSource.slice(at, analyzeSource.indexOf("const previewErrorRef", at)));
+    class FakeSelectElement { disabled = false; shown = true; focused = 0; getClientRects() { return this.shown ? [{}] : []; } focus() { this.focused++; doc.activeElement = this; } }
+    return (arrive: "tab" | "press" = "tab") => {
+      const stacked = new FakeSelectElement(), deck = new FakeSelectElement();
+      deck.shown = false;
+      const refs = [stacked, deck].map((s) => ({ current: { querySelector: () => s } }));
+      const listeners = new Map<string, Set<(e: unknown) => void>>();
+      const win = {
+        addEventListener: (type: string, fn: (e: unknown) => void) => { listeners.set(type, (listeners.get(type) ?? new Set()).add(fn)); },
+        removeEventListener: (type: string, fn: (e: unknown) => void) => { listeners.get(type)?.delete(fn); },
+      };
+      let unmount: () => void = () => undefined, next = 0, time = 0;
+      new Function("window", "document", "HTMLSelectElement", "useRef", "useEffect", "performance", effect)(win, doc, FakeSelectElement, () => refs[next++], (run: () => () => void) => { unmount = run(); }, { now: () => time });
+      const wait = (ms: number) => { time += ms; };
+      const fire = (type: string, e: unknown = {}) => listeners.get(type)?.forEach((fn) => fn(e));
+      const cross = () => { stacked.shown = !stacked.shown; deck.shown = !deck.shown; };
+      const blur = (relatedTarget: unknown = null) => { doc.activeElement = doc.body; fire("focusout", { target: stacked, relatedTarget }); };
+      const tabTo = () => { fire("keydown", { key: "Tab" }); doc.activeElement = stacked; fire("focusin", { target: stacked }); fire("keyup", { key: "Tab" }); };
+      const press = () => { fire("pointerdown", { target: stacked }); doc.activeElement = stacked; fire("focusin", { target: stacked }); };
+      if (arrive === "tab") tabTo(); else press();
+      return { stacked, deck, fire, wait, cross, blur, tabTo, press, unmount: () => unmount(), left: () => [...Array.from(listeners.values())].reduce((n, s) => n + s.size, 0) };
+    };
+  }
+
+  it("the page's effect: a drop is used once by the next resize, never after the golfer's own blur, focus, press or key, and not after unmount", async () => {
+    const mount = await mounter();
+    // the browser drops focus before the resize, or after it
+    let p = mount(); p.cross(); p.blur(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    p = mount(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    // used once: a later resize restores nothing
+    p = mount(); p.cross(); p.blur(); p.fire("resize"); doc.activeElement = doc.body; p.fire("resize"); expect(p.deck.focused).toBe(1);
+    // the golfer's own blur of the shown selector, then a rotation
+    p = mount(); p.blur(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // focus went to another element, or the selector was disabled
+    p = mount(); p.cross(); p.blur({}); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    p = mount(); p.stacked.disabled = true; p.cross(); p.blur(); p.stacked.disabled = false; p.fire("resize"); expect(p.deck.focused).toBe(0);
+    for (const own of ["focusin", "pointerdown", "keydown"]) {
+      p = mount(); p.cross(); p.blur(); p.fire(own, { target: {}, key: "a" }); p.fire("resize"); expect(p.deck.focused, own).toBe(0);
+    }
+    // P25: six turns after a touch, with or without the browser's own drop, never move focus; the same turns after Tab always do
+    for (const [arrive, moved] of [["press", 0], ["tab", 6]] as const) {
+      p = mount(arrive);
+      for (let i = 0; i < 6; i++) {
+        p.cross(); p.fire("resize");
+        if (doc.activeElement !== doc.body) p.fire("focusin", { target: doc.activeElement });
+      }
+      expect(p.deck.focused + p.stacked.focused, arrive).toBe(moved);
+    }
+    p = mount("press"); p.cross(); p.blur(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // Tab, then a press on the selector or anywhere else that leaves focus where it was
+    p = mount(); p.press(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    p = mount(); p.fire("pointerdown", { target: {} }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // a choice in the system's own list sends no key and no press; a choice made with a key keeps the keyboard's place
+    p = mount(); p.fire("change", { target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // ... nor when the list kept the release of the key that opened it, whatever is released or pressed elsewhere later
+    const opened = (key = "ArrowDown") => { p = mount(); p.fire("keydown", { key, target: p.stacked }); p.fire("change", { target: p.stacked }); };
+    opened(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    opened(); p.fire("keyup", { key: "ArrowDown", target: {} }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    opened(); p.fire("blur"); p.fire("keyup", { key: "ArrowDown", target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // P25-A1: a later key that changes nothing is still no proof; one that changes the club is
+    for (const [key, changes, moved] of [["Shift", false, 0], ["ArrowDown", false, 0], ["ArrowDown", true, 1]] as const) {
+      opened(" "); p.fire("keydown", { key, target: p.stacked }); if (changes) p.fire("change", { target: p.stacked });
+      p.fire("keyup", { key, target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused, `${key} ${changes}`).toBe(moved);
+    }
+    // fast typing on the closed selector: the next key goes down before the last one is released, in either order of release
+    for (const second of [true, false]) for (const order of [["KeyS", "KeyE"], ["KeyE", "KeyS"]]) {
+      p = mount(); p.fire("keydown", { key: "s", code: "KeyS", target: p.stacked }); p.fire("change", { target: p.stacked }); p.fire("keydown", { key: "e", code: "KeyE", target: p.stacked });
+      if (second) p.fire("change", { target: p.stacked });
+      for (const code of order) p.fire("keyup", { target: p.stacked, code, key: code === "KeyS" ? "s" : "e" });
+      p.cross(); p.fire("resize"); expect(p.deck.focused, order.join()).toBe(1);
+    }
+    opened(); p.fire("pointerdown"); p.fire("keyup", { key: "ArrowDown", target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    // Enter in the open list: the opening key's release may arrive before the choice or never, Enter's own follows it
+    opened(); p.fire("keyup", { key: "Enter", target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    p = mount(); p.fire("keydown", { key: " ", target: p.stacked }); p.fire("keyup", { key: " ", target: p.stacked }); p.fire("change", { target: p.stacked }); p.fire("keyup", { key: "Enter", target: p.stacked });
+    p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    // a held arrow repeats several choices before its release
+    p = mount(); for (const repeat of [false, true, true]) { p.fire("keydown", { key: "ArrowDown", repeat, target: p.stacked }); p.fire("change", { target: p.stacked }); }
+    p.fire("keyup", { key: "ArrowDown", target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    p = mount(); p.fire("change", { target: {} }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    p = mount(); p.fire("keydown", { key: "ArrowDown", target: p.stacked }); p.fire("change", { target: p.stacked }); p.fire("keyup", { key: "ArrowDown", target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    // another key after a touch, or a Tab whose key was released (or lost to another window) before focus moved, is no evidence
+    p = mount("press"); p.fire("keydown", { key: "Shift" }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    for (const end of ["keyup", "blur"]) {
+      p = mount("press"); p.fire("focusin", { target: {} }); p.fire("keydown", { key: "Tab" }); p.fire(end); p.fire("focusin", { target: p.stacked });
+      p.cross(); p.fire("resize"); expect(p.deck.focused, end).toBe(0);
+    }
+    // a touch, then Tab away and back
+    p = mount("press"); p.fire("keydown", { key: "Tab" }); p.fire("focusin", { target: {} }); p.fire("keyup"); p.tabTo(); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(1);
+    p = mount(); expect(p.left()).toBe(8); p.cross(); p.unmount(); expect(p.left()).toBe(0); p.fire("resize"); expect(p.deck.focused).toBe(0);
+  });
+
+  it("P25-A1: after a tap, only a key that changed the club on the selector brings the keyboard's place back", async () => {
+    const mount = await mounter();
+    type Step = readonly [string, Record<string, unknown>?];
+    const on = (key: string, more: Record<string, unknown> = {}): Step => ["keydown", { key, ...more }], off = (key: string): Step => ["keyup", { key }];
+    const change: Step = ["change"], tap: Step = ["pointerdown"], later: Step = ["wait", { ms: 400 }]; // later: time passes, as it does between opening a list and choosing in it
+    const moved = (steps: readonly Step[], turnAt = steps.length, arrive: "tab" | "press" = "press") => {
+      const p = mount(arrive);
+      const turn = () => { p.cross(); if (doc.activeElement === p.stacked) p.blur(); p.fire("resize"); };
+      steps.forEach(([type, e], i) => {
+        if (i === turnAt) turn();
+        if (type === "wait") p.wait(e?.ms as number); else p.fire(type, { target: doc.activeElement === p.stacked || type === "change" ? p.stacked : doc.activeElement, ...e });
+      });
+      if (turnAt >= steps.length) turn();
+      expect(p.stacked.focused).toBe(0);
+      return p.deck.focused;
+    };
+    const follows: Record<string, readonly Step[]> = {
+      "tap, choice, arrow": [change, tap, on("ArrowDown"), change, off("ArrowDown")],
+      "choice still unanswered, arrow": [change, on("ArrowUp"), change, off("ArrowUp")],
+      "a typed letter": [change, on("n"), change, off("n")],
+      "Shift released first": [change, on("Shift"), on("ArrowDown", { shiftKey: true }), change, off("Shift"), off("ArrowDown")],
+      "a list opened by a key, Enter seen only as a release": [change, on("ArrowDown"), later, change, off("Enter")],
+      "a list opened by Space, Enter seen only as a release": [change, on(" "), later, change, off("Enter")],
+      "Space chooses in the list, seen only as a release": [on("ArrowDown"), later, change, off(" ")],
+      "a change within a key's own handling, on a slow device": [on("ArrowDown"), ["wait", { ms: 140 }], change, off("ArrowDown")],
+      "Enter makes the choice at once": [change, on("Enter"), change, off("Enter")],
+      "held, repeating": [change, on("ArrowDown"), change, later, on("ArrowDown", { repeat: true })],
+      "held, repeating through further choices": [change, on("ArrowDown"), change, later, on("ArrowDown", { repeat: true }), change, later, on("ArrowDown", { repeat: true }), change],
+      "a lost release, then the same key again": [on("ArrowDown"), change, tap, change, on("ArrowDown"), change, off("ArrowDown")],
+      "a second key while the first is still down": [change, on("s"), change, later, on("e"), change, off("s"), off("e")],
+    };
+    for (const [name, steps] of Object.entries(follows)) expect(moved(steps), name).toBe(1);
+    const quiet: Record<string, readonly Step[]> = {
+      "a choice alone": [change],
+      "another key": [change, on("Shift"), off("Shift"), on("F2"), off("F2")],
+      "a shortcut held through a choice in the list": [on("c", { ctrlKey: true }), later, change, off("c")],
+      "a key at the end of the list": [change, on("ArrowDown"), off("ArrowDown")],
+      "the change without its release": [change, on("ArrowDown"), change],
+      "a modifier pressed inside the list": [change, off("Shift")],
+      "an arrow or a letter pressed inside the list and released after a tapped choice": [change, off("ArrowDown"), off("n")],
+      ...Object.fromEntries(["Shift", "Control", "F2"].map((key) => [`${key} pressed just before a tapped choice`, [on(key), change, on(key, { repeat: true }), off(key)] as const])),
+      "a change just outside a key's own handling": [on("ArrowDown"), ["wait", { ms: 151 }], change, off("ArrowDown")],
+      "a modifier held through a choice in the list": [on("Shift"), later, change, off("Shift")],
+      // the list may keep the release of the key that opened it, or send it after a tapped choice, whichever key that is
+      ...Object.fromEntries(["ArrowDown", " ", "Enter"].map((key) => [`a list opened by ${key}, tapped choice, late release`, [on(key), later, change, off(key)] as const])),
+      ...Object.fromEntries(["ArrowDown", " "].map((key) => [`the same after a confirmed key, ${key}`, [on("ArrowUp"), change, off("ArrowUp"), on(key), later, change, off(key)] as const])),
+      "a repeating key, then a list that kept its release and a tapped choice": [on("ArrowDown"), change, on("ArrowDown", { repeat: true }), on(" "), later, change],
+      "a key held through a tap": [on("ArrowDown"), tap, change, off("ArrowDown")],
+      "a key pressed elsewhere": [on("n", { target: {} }), change, off("n")],
+      "the release went elsewhere": [change, on("ArrowDown"), change, ["keyup", { key: "ArrowDown", target: {} }]],
+      "another window took the release": [change, on("ArrowDown"), change, ["blur"], off("ArrowDown")],
+      "a tap after the key": [change, on("ArrowDown"), change, off("ArrowDown"), tap],
+      "a tap after a held key": [change, on("ArrowDown"), change, on("ArrowDown", { repeat: true }), tap, change],
+      "focus moved on": [change, on("ArrowDown"), change, off("ArrowDown"), ["focusin", { target: {} }]],
+    };
+    for (const [name, steps] of Object.entries(quiet)) expect(moved(steps), name).toBe(0);
+    // turned before the release: the handoff waits for that release, and anything the golfer does first cancels it
+    const early: readonly Step[] = [change, on("ArrowDown"), change, ["keyup", { key: "ArrowDown", target: doc.body }]];
+    expect(moved(early, 3)).toBe(1);
+    // Tab keeps P25's rule: whatever key released there after a choice in the list, and also when the list took the window's focus
+    for (const steps of [[on(" "), later, change, off(" ")], [on("ArrowDown", { altKey: true }), later, change, off("ArrowDown")], [on("F4"), later, change, off("F4")], [on(" "), ["blur"], later, change, off(" ")]] as const) expect(moved(steps, steps.length, "tab"), steps[0][1]?.key as string).toBe(1);
+    // ... but a key pressed after an unanswered choice, which only opened the list again, proves nothing about the next tapped one
+    for (const key of [" ", "ArrowDown"]) expect(moved([change, on(key), later, change, off(key)], 5, "tab"), key).toBe(0);
+    // a browser that leaves focus on the hidden selector until the release
+    const p = mount("press"); p.fire("keydown", { key: "ArrowDown", target: p.stacked }); p.fire("change", { target: p.stacked }); p.cross(); p.fire("resize"); expect(p.deck.focused).toBe(0);
+    p.fire("keyup", { key: "ArrowDown", target: p.stacked }); expect(p.deck.focused).toBe(1);
+    for (const own of [tap, ["blur"], ["focusin", { target: {} }], on("a")] as const) expect(moved([...early.slice(0, 3), own, early[3]], 3), own[0]).toBe(0);
+  });
+
+  it("removes every listener on unmount, forgets a drop at the next focus, press or key, and uses no timer or picker", () => {
+    const at = analyzeSource.indexOf("const stackedClubRef");
+    const effect = analyzeSource.slice(at, analyzeSource.indexOf("const previewErrorRef", at));
+    const listeners = (verb: string) => Array.from(effect.matchAll(new RegExp(`window\\.${verb}EventListener\\(([^;]*)\\);`, "g"))).map((x) => x[1]);
+    expect(listeners("add")).toEqual(['"resize", onResize', '"focusout", onFocusOut', '"focusin", onFocusIn, true', '"pointerdown", onPress, true',
+      '"keydown", onKeyDown, true', '"keyup", onKeyUp, true', '"blur", release', '"change", onChoice, true']);
+    expect(listeners("remove")).toEqual(listeners("add"));
+    expect(effect.match(/dropped = null;(?: \}|\n    \});/g)).toHaveLength(3);
+    expect(effect.match(/waiting = null;/g)).toHaveLength(5);
+    expect(effect).toContain("dropped = null;\n      if (byKeyboard) keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, last);");
+    expect(effect).toContain("if (turned) keepClubSelectorFocus(stackedClubRef.current, deckClubRef.current, turned);");
+    expect(analyzeSource.match(/keepClubSelectorFocus\(/g)).toHaveLength(3);
+    expect(effect).toContain("}, []);");
+    expect(analyzeSource.match(/ref=\{stackedClubRef\}/g)).toHaveLength(1);
+    expect(analyzeSource.match(/ref=\{deckClubRef\}/g)).toHaveLength(1);
+    expect(body + effect).not.toMatch(/setTimeout|requestAnimationFrame|showPicker|\.click\(|\.blur\(|setSelectedClubId|autoFocus|matchMedia|maxTouchPoints|userAgent|innerWidth|pointerType/);
   });
 });
